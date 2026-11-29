@@ -253,12 +253,13 @@ const vlessGrpc = `vless://legend@${hostName}:443?encryption=none&security=tls&s
             const vlessTlsFixed = vlessTls.replace(/ /g, '+');
             const vlessNtlsFixed = vlessNtls.replace(/ /g, '+');
 
-allVlessLinks
-const vlessHttpUpgradeFixed = vlessHttpUpgrade.replace(/ /g, '+');
-const vlessXhttpFixed = vlessXhttp.replace(/ /g, '+');
-const vlessGrpcFixed = vlessGrpc.replace(/ /g, '+');
+            const vlessTlsFixed = vlessTls.replace(/ /g, '+');
+            const vlessNtlsFixed = vlessNtls.replace(/ /g, '+');
+            const vlessHttpUpgradeFixed = vlessHttpUpgrade.replace(/ /g, '+');
+            const vlessXhttpFixed = vlessXhttp.replace(/ /g, '+');
+            const vlessGrpcFixed = vlessGrpc.replace(/ /g, '+');
 
-const allVlessLinks = `--- [1] WS TLS ---
+            const allVlessLinks = `--- [1] WS TLS ---
 ${vlessTlsFixed}
 
 --- [2] WS NTLS ---
@@ -273,6 +274,18 @@ ${vlessXhttpFixed}
 --- [5] GRPC ---
 ${vlessGrpcFixed}`;
 
+            const payloadText = `GET ${path} HTTP/1.1[crlf]Host: ${hostName}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
+
+            const clashWs = convertVlessToClashYaml(vlessTlsFixed);
+            const clashHu = convertVlessToClashYaml(vlessHttpUpgradeFixed);
+            const clashGrpc = convertVlessToClashYaml(vlessGrpcFixed);
+            const clashXhttp = convertVlessToClashYaml(vlessXhttpFixed);
+
+            const clashYaml = `proxies:
+${clashWs.replace('proxies:\n', '')}
+${clashHu.replace('proxies:\n', '')}
+${clashGrpc.replace('proxies:\n', '')}
+${clashXhttp.replace('proxies:\n', '')}`;
 
             const payloadText = `GET ${path} HTTP/1.1[crlf]Host: ${hostName}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
             const clashYaml = convertVlessToClashYaml(vlessTlsFixed);
