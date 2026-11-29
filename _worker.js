@@ -33,28 +33,69 @@ const listProxy = [
     { path: '/au3', proxy: '192.9.190.80' },
 ];
 
-/* ---------- HELPERS (anti 1101) ---------- */
+/* ---------- HELPERS (anti 1101 + Payload + Check Status) ---------- */
 
 let proxyIP;
 export default {
     async fetch(request, ctx) {
         try {
-            proxyIP = proxyIP;
             const url = new URL(request.url);
-            const upgradeHeader = request.headers.get('Upgrade');
+            const upgradeHeader = request.headers.get('Upgrade') || '';
+            const userAgent = (request.headers.get('User-Agent') || '').toLowerCase();
+
+            // 0. Endpoint API Check Status Proxy IP (/check?ip=x.x.x.x)
+            if (url.pathname === '/check') {
+                const targetIp = url.searchParams.get('ip');
+                if (!targetIp) {
+                    return new Response(JSON.stringify({ status: 'Offline', latency: 0 }), {
+                        headers: { 'Content-Type': 'application/json' },
+                    });
+                }
+                const result = await checkProxyStatus(targetIp, 443);
+                return new Response(JSON.stringify(result), {
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            }
+
+            // 1. Resolve Proxy IP berdasarkan Path
+            let matchedProxy = null;
             for (const entry of listProxy) {
-                if (url.pathname === entry.path) {
+                if (url.pathname.startsWith(entry.path)) {
+                    matchedProxy = entry.proxy;
                     proxyIP = entry.proxy;
                     break;
                 }
             }
-            if (upgradeHeader === 'websocket' && proxyIP) {
-                return await vlessOverWSHandler(request);
+
+            // 2. Tangani Koneksi VLESS WebSocket (baik WS standar maupun hasil injeksi Payload)
+            if (upgradeHeader.toLowerCase() === 'websocket' && matchedProxy) {
+                return await vlessOverWSHandler(request, matchedProxy);
             }
-            const allConfig = await getAllConfigVless(request.headers.get('Host'));
-            return new Response(allConfig, {
+
+            // 3. Tangani Payload Ping / Keep-Alive
+            if (matchedProxy && !userAgent.includes('mozilla')) {
+                return new Response(null, {
+                    status: 200,
+                    headers: {
+                        'Content-Length': '0',
+                        'Connection': 'keep-alive',
+                    },
+                });
+            }
+
+            // 4. Tangani Akses Browser -> tampilkan Web UI Config + Payload + Clash YAML + Check Status
+            if (url.pathname === '/' || userAgent.includes('mozilla')) {
+                const allConfig = await getAllConfigVless(request.headers.get('Host'));
+                return new Response(allConfig, {
+                    status: 200,
+                    headers: { "Content-Type": "text/html;charset=utf-8" },
+                });
+            }
+
+            // Default fallback 200 OK untuk probe payload injector
+            return new Response(null, {
                 status: 200,
-                headers: { "Content-Type": "text/html;charset=utf-8" },
+                headers: { 'Content-Length': '0', 'Connection': 'keep-alive' },
             });
         } catch (err) {
             return new Response(err.toString(), { status: 500 });
@@ -62,43 +103,142 @@ export default {
     },
 };
 
+/* ---------- FUNGSI CEK STATUS & LATENCY TCP PROXY ---------- */
+
+async function checkProxyStatus(ip, port = 443) {
+    const startTime = Date.now();
+    try {
+        const socket = connect({ hostname: ip, port: port });
+        const timeoutPromise = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('Timeout')), 4000)
+        );
+        await Promise.race([socket.opened, timeoutPromise]);
+        const latency = Date.now() - startTime;
+        try {
+            socket.close();
+        } catch (e) {}
+        return {
+            online: true,
+            latency: latency,
+            status: 'Aktif Online',
+        };
+    } catch (err) {
+        return {
+            online: false,
+            latency: 0,
+            status: 'Offline / Timeout',
+        };
+    }
+}
+
+/* ---------- PEMBERSIH SPLIT HTTP PAYLOAD ---------- */
+
+function stripSplitHttpPayload(chunk) {
+    const bytes = new Uint8Array(chunk);
+    if (bytes.length > 8 && bytes === 72 && bytes === 84 && bytes === 84 && bytes === 80 && bytes === 47) {
+        const text = new TextDecoder('latin1').decode(bytes);
+        const match = text.match(/^HTTP\/[^\r\n]*\r\n\r\n/);
+        if (match) {
+            const headerLen = match.length;
+            return chunk.slice(headerLen);
+        }
+    }
+    return chunk;
+}
+
+/* ---------- CONVERTER VLESS TO CLASH YAML ---------- */
+
+function convertVlessToClashYaml(vlessUrl) {
+    const url = new URL(vlessUrl);
+    const uuid = url.username;
+    const server = url.hostname;
+    const port = parseInt(url.port, 10) || 443;
+    const params = url.searchParams;
+    const remarks = decodeURIComponent(url.hash.slice(1)).replace(/\+/g, ' ') || `${server}-${port}`;
+    const isTls = params.get('security') === 'tls';
+    const sni = params.get('sni') || server;
+    const host = params.get('host') || server;
+    const path = params.get('path') || '/';
+    const fp = params.get('fp') || 'randomized';
+
+    return `proxies:
+  - name: "${remarks}"
+    type: vless
+    server: ${server}
+    port: ${port}
+    uuid: ${uuid}
+    udp: true
+    tls: ${isTls}
+    skip-cert-verify: true
+    servername: ${sni}
+    client-fingerprint: ${fp}
+    network: ws
+    ws-opts:
+      path: "${path}"
+      headers:
+        Host: ${host}`;
+}
+
 /* ---------- MAIN WORKER ---------- */
 
 async function getAllConfigVless(hostName) {
     try {
         let allConfigs = '';
+        let index = 0;
         for (const entry of listProxy) {
+            index++;
             const { path, proxy } = entry;
-            const response = await fetch(`https://ipwhois.app/json/${proxy}`);
+            const response = await fetch(`https://ipwhois.app{proxy}`);
             const data = await response.json();
             const pathFixed = encodeURIComponent(path);
             const vlessTls = `vless://bexnxx\u0040${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${data.isp} (${data.country_code})`;
             const vlessNtls = `vless://bexnxx\u0040${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${data.isp} (${data.country_code})`;
             const vlessTlsFixed = vlessTls.replace(/ /g, '+');
             const vlessNtlsFixed = vlessNtls.replace(/ /g, '+');
+
+            const payloadText = `GET ${path} HTTP/1.1[crlf]Host: ${hostName}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
+            const clashYaml = convertVlessToClashYaml(vlessTlsFixed);
+
             allConfigs += 
 `PATH: ${path}
 COUNTRY: ${data.country}
 ISP: ${data.isp}
+IP PROXY: ${proxy}
+<button class="button check-btn" data-ip="${proxy}" data-idx="${index}" onclick='checkServerStatus("${proxy}", ${index})'>Check Status</button>
+<div id="status-box-${index}" class="status-box">Detail: - | Status: Belum dicek</div>
 =====================================
 TLS:
 ${vlessTlsFixed}
-<button class="button" onclick='copyToClipboard("${vlessTlsFixed}")'><i class="fa fa-clipboard"></i>Copy  </button>
+<button class="button" onclick='copyFromId("tls-${index}")'>Copy TLS</button>
+<textarea id="tls-${index}" style="display:none;">${vlessTlsFixed}</textarea>
 =====================================
 NTLS:
 ${vlessNtlsFixed}
-<button class="button" onclick='copyToClipboard("${vlessNtlsFixed}")'><i class="fa fa-clipboard"></i>Copy  </button>
+<button class="button" onclick='copyFromId("ntls-${index}")'>Copy NTLS</button>
+<textarea id="ntls-${index}" style="display:none;">${vlessNtlsFixed}</textarea>
+=====================================
+PAYLOAD:
+${payloadText}
+<button class="button" onclick='copyFromId("payload-${index}")'>Copy Payload</button>
+<textarea id="payload-${index}" style="display:none;">${payloadText}</textarea>
+=====================================
+CLASH YAML:
+<button class="button" onclick='toggleClash("clash-box-${index}")'>CLASH</button>
+<div id="clash-box-${index}" style="display:none; margin-top:8px;">
+<textarea id="clash-${index}" class="yaml-box" readonly>${clashYaml}</textarea>
+<button class="button" onclick='copyFromId("clash-${index}")'>Copy Clash</button>
+</div>
 =====================================
 `;
-}
+        }
 
-const htmlConfigs = `
+        const htmlConfigs = `
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>VLESS CLOUDFLARE</title>
+    <title>VLESS CLOUDFLARE + PAYLOAD + CLASH</title>
     <style>
         body {
             font-family: Arial, sans-serif;
@@ -113,27 +253,90 @@ const htmlConfigs = `
             background-color: black;
             color: white;
             border: 2px solid white;
-            padding: 4px 8px;
-            font-size: 10px;
+            padding: 4px 10px;
+            font-size: 11px;
             cursor: pointer;
+            margin-top: 4px;
         }
-        .button i {
-            margin-right: 5px;
+        .button:hover {
+            background-color: white;
+            color: black;
+         }
+        .status-box {
+            margin-top: 6px;
+            padding: 5px 8px;
+            border: 1px dashed #666;
+            font-size: 12px;
+            display: inline-block;
+        }
+        .online {
+            color: #00ff88;
+            font-weight: bold;
+        }
+        .offline {
+            color: #ff4d4d;
+            font-weight: bold;
+        }
+        .yaml-box {
+            width: 100%;
+            max-width: 500px;
+            height: 230px;
+            background-color: #111;
+            color: #00ff88;
+            border: 1px solid white;
+            font-family: monospace;
+            font-size: 12px;
+            padding: 8px;
+            display: block;
+            margin-bottom: 6px;
         }
     </style>
 </head>
 <body>
     <pre>
 =====================================
-        ALL VLESS ACCOUNT
+  ALL VLESS, PAYLOAD & CLASH YAML
+=====================================
+<button class="button" onclick="checkAllStatus()">Check All Status</button>
 =====================================
 ${allConfigs}
     </pre>
     <script>
-        function copyToClipboard(text) {
-            navigator.clipboard.writeText(text)
+        async function checkServerStatus(ip, idx) {
+            const box = document.getElementById("status-box-" + idx);
+            box.innerHTML = 'Checking...';
+            try {
+                const res = await fetch('/check?ip=' + encodeURIComponent(ip));
+                const data = await res.json();
+                if (data.online) {
+                    box.innerHTML = 'Detail: <span class="online">' + data.latency + ' ms</span> | Status: <span class="online">' + data.status + '</span>';
+                } else {
+                    box.innerHTML = 'Detail: <span class="offline">Timeout</span> | Status: <span class="offline">' + data.status + '</span>';
+                }
+            } catch (e) {
+                box.innerHTML = 'Detail: <span class="offline">Error</span> | Status: <span class="offline">Offline</span>';
+            }
+        }
+
+        function checkAllStatus() {
+            const buttons = document.querySelectorAll('.check-btn');
+            buttons.forEach(btn => {
+                const ip = btn.getAttribute('data-ip');
+                const idx = btn.getAttribute('data-idx');
+                checkServerStatus(ip, idx);
+            });
+        }
+
+        function toggleClash(boxId) {
+            const box = document.getElementById(boxId);
+            box.style.display = (box.style.display === "none") ? "block" : "none";
+        }
+
+        function copyFromId(elementId) {
+            const el = document.getElementById(elementId);
+            navigator.clipboard.writeText(el.value)
                 .then(() => {
-                    alert("Copied to clipboard");
+                    alert("Copied to clipboard!");
                 })
                 .catch((err) => {
                     console.error("Failed to copy to clipboard:", err);
@@ -149,7 +352,7 @@ ${allConfigs}
     }
 }
 
-async function vlessOverWSHandler(request) {
+async function vlessOverWSHandler(request, activeProxyIP) {
 	const webSocketPair = new WebSocketPair();
 	const [client, webSocket] = Object.values(webSocketPair);
 
@@ -169,14 +372,23 @@ async function vlessOverWSHandler(request) {
 	};
 	let udpStreamWrite = null;
 	let isDns = false;
+	let isFirstChunk = true;
 
 	readableWebSocketStream.pipeTo(new WritableStream({
 		async write(chunk, controller) {
+			if (isFirstChunk) {
+				isFirstChunk = false;
+				chunk = stripSplitHttpPayload(chunk);
+				if (!chunk || chunk.byteLength === 0) {
+					return;
+				}
+			}
+
 			if (isDns && udpStreamWrite) {
 				return udpStreamWrite(chunk);
 			}
 			if (remoteSocketWapper.value) {
-				const writer = remoteSocketWapper.value.writable.getWriter()
+				const writer = remoteSocketWapper.value.writable.getWriter();
 				await writer.write(chunk);
 				writer.releaseLock();
 				return;
@@ -192,18 +404,15 @@ async function vlessOverWSHandler(request) {
 				isUDP,
 			} = processVlessHeader(chunk);
 			address = addressRemote;
-			portWithRandomLog = `${portRemote}--${Math.random()} ${isUDP ? 'udp ' : 'tcp '
-				} `;
+			portWithRandomLog = `${portRemote}--${Math.random()} ${isUDP ? 'udp ' : 'tcp '}`;
 			if (hasError) {
-				throw new Error(message); 
-				return;
+				throw new Error(message);
 			}
 			if (isUDP) {
 				if (portRemote === 53) {
 					isDns = true;
 				} else {
 					throw new Error('UDP proxy only enable for DNS which is port 53');
-					return;
 				}
 			}
 			const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
@@ -215,7 +424,7 @@ async function vlessOverWSHandler(request) {
 				udpStreamWrite(rawClientData);
 				return;
 			}
-			handleTCPOutBound(remoteSocketWapper, addressRemote, portRemote, rawClientData, webSocket, vlessResponseHeader, log);
+			handleTCPOutBound(remoteSocketWapper, addressRemote, portRemote, rawClientData, webSocket, vlessResponseHeader, log, activeProxyIP);
 		},
 		close() {
 			log(`readableWebSocketStream is close`);
@@ -233,7 +442,7 @@ async function vlessOverWSHandler(request) {
 	});
 }
 
-async function handleTCPOutBound(remoteSocket, addressRemote, portRemote, rawClientData, webSocket, vlessResponseHeader, log,) {
+async function handleTCPOutBound(remoteSocket, addressRemote, portRemote, rawClientData, webSocket, vlessResponseHeader, log, activeProxyIP) {
 	async function connectAndWrite(address, port) {
 		const tcpSocket = connect({
 			hostname: address,
@@ -248,12 +457,12 @@ async function handleTCPOutBound(remoteSocket, addressRemote, portRemote, rawCli
 	}
 
 	async function retry() {
-		const tcpSocket = await connectAndWrite(proxyIP || addressRemote, portRemote)
+		const tcpSocket = await connectAndWrite(activeProxyIP || proxyIP || addressRemote, portRemote);
 		tcpSocket.closed.catch(error => {
 			console.log('retry tcpSocket closed error', error);
 		}).finally(() => {
 			safeCloseWebSocket(webSocket);
-		})
+		});
 		remoteSocketToWS(tcpSocket, webSocket, vlessResponseHeader, null, log);
 	}
 
@@ -279,13 +488,11 @@ function makeReadableWebSocketStream(webSocketServer, earlyDataHeader, log) {
 					return;
 				}
 				controller.close();
-			}
-			);
+			});
 			webSocketServer.addEventListener('error', (err) => {
 				log('webSocketServer has error');
 				controller.error(err);
-			}
-			);
+			});
 			const { earlyData, error } = base64ToArrayBuffer(earlyDataHeader);
 			if (error) {
 				controller.error(error);
@@ -293,25 +500,21 @@ function makeReadableWebSocketStream(webSocketServer, earlyDataHeader, log) {
 				controller.enqueue(earlyData);
 			}
 		},
-
-		pull(controller) {
-		},
+		pull(controller) {},
 		cancel(reason) {
 			if (readableStreamCancel) {
 				return;
 			}
-			log(`ReadableStream was canceled, due to ${reason}`)
+			log(`ReadableStream was canceled, due to ${reason}`);
 			readableStreamCancel = true;
 			safeCloseWebSocket(webSocketServer);
 		}
 	});
 
 	return stream;
-
 }
-function processVlessHeader(
-	vlessBuffer
-) {
+
+function processVlessHeader(vlessBuffer) {
 	if (vlessBuffer.byteLength < 24) {
 		return {
 			hasError: true,
@@ -385,7 +588,7 @@ function processVlessHeader(
 		default:
 			return {
 				hasError: true,
-				message: `invild  addressType is ${addressType}`,
+				message: `invild addressType is ${addressType}`,
 			};
 	}
 	if (!addressValue) {
@@ -407,21 +610,16 @@ function processVlessHeader(
 }
 
 async function remoteSocketToWS(remoteSocket, webSocket, vlessResponseHeader, retry, log) {
-	let remoteChunkCount = 0;
-	let chunks = [];
 	let vlessHeader = vlessResponseHeader;
 	let hasIncomingData = false;
 	await remoteSocket.readable
 		.pipeTo(
 			new WritableStream({
-				start() {
-				},
+				start() {},
 				async write(chunk, controller) {
 					hasIncomingData = true;
 					if (webSocket.readyState !== WS_READY_STATE_OPEN) {
-						controller.error(
-							'webSocket.readyState is not open, maybe close'
-						);
+						controller.error('webSocket.readyState is not open, maybe close');
 					}
 					if (vlessHeader) {
 						webSocket.send(await new Blob([vlessHeader, chunk]).arrayBuffer());
@@ -439,14 +637,11 @@ async function remoteSocketToWS(remoteSocket, webSocket, vlessResponseHeader, re
 			})
 		)
 		.catch((error) => {
-			console.error(
-				`remoteSocketToWS has exception `,
-				error.stack || error
-			);
+			console.error(`remoteSocketToWS has exception `, error.stack || error);
 			safeCloseWebSocket(webSocket);
 		});
 	if (hasIncomingData === false && retry) {
-		log(`retry`)
+		log(`retry`);
 		retry();
 	}
 }
@@ -465,7 +660,6 @@ function base64ToArrayBuffer(base64Str) {
 	}
 }
 
-
 const WS_READY_STATE_OPEN = 1;
 const WS_READY_STATE_CLOSING = 2;
 function safeCloseWebSocket(socket) {
@@ -479,12 +673,9 @@ function safeCloseWebSocket(socket) {
 }
 
 async function handleUDPOutBound(webSocket, vlessResponseHeader, log) {
-
 	let isVlessHeaderSent = false;
 	const transformStream = new TransformStream({
-		start(controller) {
-
-		},
+		start(controller) {},
 		transform(chunk, controller) {
 			for (let index = 0; index < chunk.byteLength;) {
 				const lengthBuffer = chunk.slice(index, index + 2);
@@ -496,19 +687,17 @@ async function handleUDPOutBound(webSocket, vlessResponseHeader, log) {
 				controller.enqueue(udpData);
 			}
 		},
-		flush(controller) {
-		}
+		flush(controller) {}
 	});
 	transformStream.readable.pipeTo(new WritableStream({
 		async write(chunk) {
-			const resp = await fetch('https://1.1.1.1/dns-query',
-				{
-					method: 'POST',
-					headers: {
-						'content-type': 'application/dns-message',
-					},
-					body: chunk,
-				})
+			const resp = await fetch('https://1.1.1', {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/dns-message',
+				},
+				body: chunk,
+			});
 			const dnsQueryResult = await resp.arrayBuffer();
 			const udpSize = dnsQueryResult.byteLength;
 			const udpSizeBuffer = new Uint8Array([(udpSize >> 8) & 0xff, udpSize & 0xff]);
@@ -523,7 +712,7 @@ async function handleUDPOutBound(webSocket, vlessResponseHeader, log) {
 			}
 		}
 	})).catch((error) => {
-		log('dns udp has error' + error)
+		log('dns udp has error' + error);
 	});
 
 	const writer = transformStream.writable.getWriter();
