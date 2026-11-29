@@ -165,25 +165,35 @@ function convertVlessToClashYaml(vlessUrl) {
 
 async function getAllConfigVless(hostName) {
     try {
-        const configBlocks = await Promise.all(listProxy.map(async (entry, idx) => {
-            const index = idx + 1;
-            const { path, proxy } = entry;
-            let country = 'Unknown';
-            let countryCode = 'XX';
-            let isp = 'Cloudflare Proxy';
+                    const prefix = path.replace(/[^a-z]/gi, '').toUpperCase();
+            const countryMap = {
+                ID: 'Indonesia',
+                SG: 'Singapore',
+                MY: 'Malaysia',
+                JP: 'Japan',
+                CH: 'Switzerland',
+                IN: 'India',
+                NL: 'Netherlands',
+                US: 'United States',
+                AU: 'Australia'
+            };
+
+            let country = countryMap[prefix] || 'Unknown';
+            let countryCode = prefix || 'XX';
+            let isp = `${country} Server`;
 
             try {
-                const response = await fetch(`http://ip-api.com{proxy}`);
+                const response = await fetch(`https://ipwho.is{proxy}`);
                 if (response.ok) {
                     const data = await response.json();
-                    if (data.status === 'success') {
+                    if (data.success) {
                         country = data.country || country;
-                        countryCode = data.countryCode || countryCode;
-                        isp = data.isp || isp;
+                        countryCode = data.country_code || countryCode;
+                        isp = data.connection?.isp || data.isp || isp;
                     }
                 }
             } catch (e) {
-                // Abaikan jika API limit, tetap lanjutkan generate config
+                // Jika API limit, otomatis memakai data cadangan (countryMap)
             }
 
             const pathFixed = encodeURIComponent(path);
