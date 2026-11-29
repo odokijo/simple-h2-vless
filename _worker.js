@@ -226,7 +226,7 @@ CLASH YAML:
 
         const allConfigs = configBlocks.join('');
 
-        const htmlConfigs = `
+                const htmlConfigs = `
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -287,6 +287,42 @@ CLASH YAML:
             display: block;
             margin-bottom: 6px;
         }
+        .footer-section {
+            margin-top: 20px;
+            padding-top: 10px;
+            border-top: 2px solid white;
+        }
+        .footer-textarea {
+            width: 100%;
+            max-width: 500px;
+            background-color: #0b2545;
+            border: 1px solid #1d63b8;
+            border-radius: 5px;
+            font-family: monospace;
+            font-size: 12px;
+            padding: 10px;
+            display: block;
+            margin-top: 8px;
+            margin-bottom: 10px;
+            box-sizing: border-box;
+            resize: vertical;
+        }
+        .status-area {
+            height: 200px;
+            color: #ffffff;
+        }
+        .thanks-area {
+            height: 45px;
+            color: #ffa500;
+            font-weight: bold;
+            resize: none;
+        }
+        .copyright-area {
+            height: 40px;
+            color: #00ff88;
+            font-weight: bold;
+            resize: none;
+        }
     </style>
 </head>
 <body>
@@ -296,7 +332,44 @@ CLASH YAML:
 =====================================
 ${allConfigs}
     </pre>
+
+    <div class="footer-section">
+        <button class="button" onclick="checkAllStatus()">Check All Status</button>
+        
+        <textarea id="all-status-output" class="footer-textarea status-area" readonly placeholder="Klik tombol 'Check All Status' untuk mengecek semua proxy..."></textarea>
+        
+        <textarea class="footer-textarea thanks-area" readonly>terimakasih atas kunjungannya ke website kami.</textarea>
+        
+        <textarea class="footer-textarea copyright-area" readonly>@ November 2026</textarea>
+    </div>
+
     <script>
+        const proxyListClient = ${JSON.stringify(listProxy)};
+
+        async function checkAllStatus() {
+            const outputBox = document.getElementById("all-status-output");
+            outputBox.value = "Sedang mengecek semua proxy, mohon tunggu...\n";
+            let results = [];
+
+            for (let i = 0; i < proxyListClient.length; i++) {
+                const item = proxyListClient[i];
+                const num = i + 1;
+                const cleanPath = item.path.replace('/', '');
+                try {
+                    const res = await fetch('/check?proxy=' + encodeURIComponent(item.proxy));
+                    const data = await res.json();
+                    if (data.active) {
+                        results.push("proxy " + num + " (" + cleanPath + ") hasil= " + data.latency + " ms, aktif");
+                    } else {
+                        results.push("proxy " + num + " (" + cleanPath + ") hasil= 0 ms, mati");
+                    }
+                } catch (e) {
+                    results.push("proxy " + num + " (" + cleanPath + ") hasil= error, gagal cek");
+                }
+                outputBox.value = results.join("\n");
+            }
+        }
+
         async function checkProxyStatus(proxyIp, statusId) {
             const statusEl = document.getElementById(statusId);
             statusEl.style.color = "#ffcc00";
