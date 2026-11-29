@@ -440,7 +440,8 @@ CLASH YAML:
 =====================================
 </div>
 <div class="blue-box" style="text-align: center; font-weight: bold; font-size: 14px; color: #ffffff;">
-support WS xhttp grpc httpupgrage
+support= WS Xhttp 
+grpc httpUpgrade
 </div>
 ${allConfigs}
     </pre>
