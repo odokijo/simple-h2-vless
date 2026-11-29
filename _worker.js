@@ -33,7 +33,7 @@ const listProxy = [
     { path: '/au3', proxy: '192.9.190.80' },
 ];
 
-/* ---------- HELPERS (anti 1101 + Payload + Check Status) ---------- */
+/* ---------- HELPERS (anti 1101 + Payload Support) ---------- */
 
 let proxyIP;
 export default {
@@ -43,18 +43,28 @@ export default {
             const upgradeHeader = request.headers.get('Upgrade') || '';
             const userAgent = (request.headers.get('User-Agent') || '').toLowerCase();
 
-            // 0. Endpoint API Check Status Proxy IP (/check?ip=x.x.x.x)
+            // 0. Endpoint Cek Status Proxy IP & Latency (ms)
             if (url.pathname === '/check') {
-                const targetIp = url.searchParams.get('ip');
-                if (!targetIp) {
-                    return new Response(JSON.stringify({ status: 'Offline', latency: 0 }), {
-                        headers: { 'Content-Type': 'application/json' },
+                const targetProxy = url.searchParams.get('proxy');
+                if (!targetProxy) {
+                    return new Response(JSON.stringify({ active: false, latency: 0 }), {
+                        headers: { 'Content-Type': 'application/json' }
                     });
                 }
-                const result = await checkProxyStatus(targetIp, 443);
-                return new Response(JSON.stringify(result), {
-                    headers: { 'Content-Type': 'application/json' },
-                });
+                const startTime = Date.now();
+                try {
+                    const socket = connect({ hostname: targetProxy, port: 443 });
+                    await socket.opened;
+                    const latency = Date.now() - startTime;
+                    socket.close();
+                    return new Response(JSON.stringify({ active: true, latency }), {
+                        headers: { 'Content-Type': 'application/json' }
+                    });
+                } catch (e) {
+                    return new Response(JSON.stringify({ active: false, latency: 0 }), {
+                        headers: { 'Content-Type': 'application/json' }
+                    });
+                }
             }
 
             // 1. Resolve Proxy IP berdasarkan Path
@@ -83,7 +93,7 @@ export default {
                 });
             }
 
-            // 4. Tangani Akses Browser -> tampilkan Web UI Config + Payload + Clash YAML + Check Status
+            // 4. Tangani Akses Browser -> tampilkan Web UI Config + Payload + Clash YAML
             if (url.pathname === '/' || userAgent.includes('mozilla')) {
                 const allConfig = await getAllConfigVless(request.headers.get('Host'));
                 return new Response(allConfig, {
@@ -103,43 +113,15 @@ export default {
     },
 };
 
-/* ---------- FUNGSI CEK STATUS & LATENCY TCP PROXY ---------- */
-
-async function checkProxyStatus(ip, port = 443) {
-    const startTime = Date.now();
-    try {
-        const socket = connect({ hostname: ip, port: port });
-        const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Timeout')), 4000)
-        );
-        await Promise.race([socket.opened, timeoutPromise]);
-        const latency = Date.now() - startTime;
-        try {
-            socket.close();
-        } catch (e) {}
-        return {
-            online: true,
-            latency: latency,
-            status: 'Aktif Online',
-        };
-    } catch (err) {
-        return {
-            online: false,
-            latency: 0,
-            status: 'Offline / Timeout',
-        };
-    }
-}
-
 /* ---------- PEMBERSIH SPLIT HTTP PAYLOAD ---------- */
 
 function stripSplitHttpPayload(chunk) {
     const bytes = new Uint8Array(chunk);
-    if (bytes.length > 8 && bytes === 72 && bytes === 84 && bytes === 84 && bytes === 80 && bytes === 47) {
+    if (bytes.length > 8 && bytes[0] === 72 && bytes[1] === 84 && bytes[2] === 84 && bytes[3] === 80 && bytes[4] === 47) {
         const text = new TextDecoder('latin1').decode(bytes);
         const match = text.match(/^HTTP\/[^\r\n]*\r\n\r\n/);
         if (match) {
-            const headerLen = match.length;
+            const headerLen = match[0].length;
             return chunk.slice(headerLen);
         }
     }
@@ -181,7 +163,6 @@ function convertVlessToClashYaml(vlessUrl) {
 
 /* ---------- MAIN WORKER ---------- */
 
-/* ---------- PERBAIKAN FUNGSI getAllConfigVless ---------- */
 async function getAllConfigVless(hostName) {
     try {
         const configBlocks = await Promise.all(listProxy.map(async (entry, idx) => {
@@ -192,12 +173,12 @@ async function getAllConfigVless(hostName) {
             let isp = 'Cloudflare Proxy';
 
             try {
-                const response = await fetch(`https://ipwhois.app{proxy}`);
+                const response = await fetch(`http://ip-api.com{proxy}`);
                 if (response.ok) {
                     const data = await response.json();
-                    if (data.success !== false) {
+                    if (data.status === 'success') {
                         country = data.country || country;
-                        countryCode = data.country_code || countryCode;
+                        countryCode = data.countryCode || countryCode;
                         isp = data.isp || isp;
                     }
                 }
@@ -219,17 +200,17 @@ COUNTRY: ${country}
 ISP: ${isp}
 =====================================
 TLS:
-${vlessTlsFixed}
-<button class="button" onclick='copyFromId("tls-${index}")'>Copy TLS</button>
+<div class="blue-box">${vlessTlsFixed}</div>
+<button class="button" onclick='copyFromId("tls-${index}")'>Copy TLS</button> <button class="button" onclick='checkProxyStatus("${proxy}", "status-${index}")'>Cek Status</button> <span id="status-${index}" class="status-badge"></span>
 <textarea id="tls-${index}" style="display:none;">${vlessTlsFixed}</textarea>
 =====================================
 NTLS:
-${vlessNtlsFixed}
+<div class="blue-box">${vlessNtlsFixed}</div>
 <button class="button" onclick='copyFromId("ntls-${index}")'>Copy NTLS</button>
 <textarea id="ntls-${index}" style="display:none;">${vlessNtlsFixed}</textarea>
 =====================================
 PAYLOAD:
-${payloadText}
+<div class="blue-box">${payloadText}</div>
 <button class="button" onclick='copyFromId("payload-${index}")'>Copy Payload</button>
 <textarea id="payload-${index}" style="display:none;">${payloadText}</textarea>
 =====================================
@@ -244,8 +225,6 @@ CLASH YAML:
         }));
 
         const allConfigs = configBlocks.join('');
-        // (Biarkan bagian return htmlConfigs sama seperti kode asli Anda)
-
 
         const htmlConfigs = `
 <!DOCTYPE html>
@@ -264,6 +243,24 @@ CLASH YAML:
             white-space: pre-wrap;
             word-wrap: break-word;
         }
+        .blue-box {
+            background-color: #0b2545;
+            color: #ffffff;
+            border: 1px solid #1d63b8;
+            border-radius: 5px;
+            padding: 10px;
+            margin-top: 4px;
+            margin-bottom: 4px;
+            font-family: monospace;
+            font-size: 12px;
+            word-break: break-all;
+            user-select: all;
+        }
+        .status-badge {
+            font-size: 11px;
+            font-weight: bold;
+            margin-left: 6px;
+        }
         .button {
             background-color: black;
             color: white;
@@ -276,21 +273,6 @@ CLASH YAML:
         .button:hover {
             background-color: white;
             color: black;
-         }
-        .status-box {
-            margin-top: 6px;
-            padding: 5px 8px;
-            border: 1px dashed #666;
-            font-size: 12px;
-            display: inline-block;
-        }
-        .online {
-            color: #00ff88;
-            font-weight: bold;
-        }
-        .offline {
-            color: #ff4d4d;
-            font-weight: bold;
         }
         .yaml-box {
             width: 100%;
@@ -312,44 +294,40 @@ CLASH YAML:
 =====================================
   ALL VLESS, PAYLOAD & CLASH YAML
 =====================================
-<button class="button" onclick="checkAllStatus()">Check All Status</button>
-=====================================
 ${allConfigs}
     </pre>
     <script>
-        async function checkServerStatus(ip, idx) {
-            const box = document.getElementById("status-box-" + idx);
-            box.innerHTML = 'Checking...';
+        async function checkProxyStatus(proxyIp, statusId) {
+            const statusEl = document.getElementById(statusId);
+            statusEl.style.color = "#ffcc00";
+            statusEl.textContent = "Mengecek...";
             try {
-                const res = await fetch('/check?ip=' + encodeURIComponent(ip));
+                const res = await fetch('/check?proxy=' + encodeURIComponent(proxyIp));
                 const data = await res.json();
-                if (data.online) {
-                    box.innerHTML = 'Detail: <span class="online">' + data.latency + ' ms</span> | Status: <span class="online">' + data.status + '</span>';
+                if (data.active) {
+                    statusEl.style.color = "#00ff88";
+                    statusEl.textContent = "● Aktif (" + data.latency + " ms)";
                 } else {
-                    box.innerHTML = 'Detail: <span class="offline">Timeout</span> | Status: <span class="offline">' + data.status + '</span>';
+                    statusEl.style.color = "#ff4444";
+                    statusEl.textContent = "● Mati / Timeout";
                 }
             } catch (e) {
-                box.innerHTML = 'Detail: <span class="offline">Error</span> | Status: <span class="offline">Offline</span>';
+                statusEl.style.color = "#ff4444";
+                statusEl.textContent = "● Gagal Cek";
             }
         }
-
-        function checkAllStatus() {
-            const buttons = document.querySelectorAll('.check-btn');
-            buttons.forEach(btn => {
-                const ip = btn.getAttribute('data-ip');
-                const idx = btn.getAttribute('data-idx');
-                checkServerStatus(ip, idx);
-            });
-        }
-
         function toggleClash(boxId) {
             const box = document.getElementById(boxId);
-            box.style.display = (box.style.display === "none") ? "block" : "none";
+            if (box.style.display === "none") {
+                box.style.display = "block";
+            } else {
+                box.style.display = "none";
+            }
         }
-
         function copyFromId(elementId) {
             const el = document.getElementById(elementId);
-            navigator.clipboard.writeText(el.value)
+            const text = el.value;
+            navigator.clipboard.writeText(text)
                 .then(() => {
                     alert("Copied to clipboard!");
                 })
@@ -415,7 +393,7 @@ async function vlessOverWSHandler(request, activeProxyIP) {
 				portRemote = 443,
 				addressRemote = '',
 				rawDataIndex,
-				vlessVersion = new Uint8Array([0, 0]),
+				vlessVersion = new Uint8Array(),
 				isUDP,
 			} = processVlessHeader(chunk);
 			address = addressRemote;
