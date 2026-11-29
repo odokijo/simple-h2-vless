@@ -356,7 +356,7 @@ CLASH YAML:
     <pre>
 <div class="indigo-box" style="text-align: center;">
 =====================================
-<span style="color: #FF0000; font-size: 22px; font-weight: bold;">ALL VLESS, PAYLOAD & CLASH YAML.</span>
+<span style="color: #FF0000; font-size: 22px; font-weight: bold;">ALL VLESS, PAYLOAD &    CLASH YAML.</span>
 =====================================
 </div>
 ${allConfigs}
