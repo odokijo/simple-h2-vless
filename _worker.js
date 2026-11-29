@@ -77,10 +77,25 @@ export default {
                 }
             }
 
-            // 2. Tangani Koneksi VLESS WebSocket (baik WS standar maupun hasil injeksi Payload)
-            if (upgradeHeader.toLowerCase() === 'websocket' && matchedProxy) {
-                return await vlessOverWSHandler(request, matchedProxy);
-            }
+            // 2. Tangani Koneksi VLESS (WS, HTTPUpgrade, XHTTP, gRPC)
+const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
+
+if (matchedProxy) {
+    // A. Mode WebSocket & HTTPUpgrade (keduanya memakai header Upgrade: websocket)
+    if (upgradeHeader.toLowerCase() === 'websocket') {
+        return await vlessOverWSHandler(request, matchedProxy);
+    }
+
+    // B. Mode gRPC (menggunakan HTTP/2 POST dengan Content-Type application/grpc)
+    if (request.method === 'POST' && contentType.startsWith('application/grpc')) {
+        return await vlessOverGRPCHandler(request, matchedProxy);
+    }
+
+    // C. Mode XHTTP / SplitHTTP (POST stream-one atau GET+POST)
+    if (request.method === 'POST') {
+        return await vlessOverXHTTPHandler(request, matchedProxy);
+    }
+}
 
             // 3. Tangani Payload Ping / Keep-Alive
             if (matchedProxy && !userAgent.includes('mozilla')) {
@@ -128,7 +143,7 @@ function stripSplitHttpPayload(chunk) {
     return chunk;
 }
 
-/* ---------- CONVERTER VLESS TO CLASH YAML ---------- */
+/* ---------- CONVERTER VLESS TO CLASH YAML (WS, HTTPUPGRADE, GRPC, XHTTP) ---------- */
 
 function convertVlessToClashYaml(vlessUrl) {
     const url = new URL(vlessUrl);
@@ -141,10 +156,39 @@ function convertVlessToClashYaml(vlessUrl) {
     const sni = params.get('sni') || server;
     const host = params.get('host') || server;
     const path = params.get('path') || '/';
-    const fp = params.get('fp') || 'randomized';
+    const type = params.get('type') || 'ws';
+    const serviceName = params.get('serviceName') || path.replace('/', '');
+
+    let networkOpts = '';
+
+    if (type === 'grpc') {
+        networkOpts = `    network: grpc
+    grpc-opts:
+      grpc-service-name: ${serviceName}`;
+    } else if (type === 'httpupgrade') {
+        networkOpts = `    network: ws
+    ws-opts:
+      path: ${path}
+      v2ray-http-upgrade: true
+      headers:
+        Host: ${host}`;
+    } else if (type === 'xhttp') {
+        networkOpts = `    network: xhttp
+    xhttp-opts:
+      path: ${path}
+      host: ${host}
+      mode: stream-one`;
+    } else {
+        // Default: WebSocket (ws)
+        networkOpts = `    network: ws
+    ws-opts:
+      path: ${path}
+      headers:
+        Host: ${host}`;
+    }
 
     return `proxies:
-  - name: "${remarks}"
+  - name: ${remarks}
     type: vless
     server: ${server}
     port: ${port}
@@ -153,13 +197,9 @@ function convertVlessToClashYaml(vlessUrl) {
     tls: ${isTls}
     skip-cert-verify: true
     servername: ${sni}
-    client-fingerprint: ${fp}
-    network: ws
-    ws-opts:
-      path: "${path}"
-      headers:
-        Host: ${host}`;
+${networkOpts}`;
 }
+
 
 /* ---------- MAIN WORKER ---------- */
 
@@ -201,10 +241,38 @@ async function getAllConfigVless(hostName) {
             }
 
             const pathFixed = encodeURIComponent(path);
+const vlessHttpUpgrade = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=httpupgrade&host=${hostName}&path=${pathFixed}#${isp} (${countryCode}) [HTTPUpgrade]`;
+
+const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=stream-one#${isp} (${countryCode}) [XHTTP]`;
+
+const vlessGrpc = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=grpc&serviceName=${path.replace('/', '')}&mode=gun#${isp} (${countryCode}) [gRPC]`;
+
             const vlessTls = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
+
             const vlessNtls = `vless://legend@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode})`;
             const vlessTlsFixed = vlessTls.replace(/ /g, '+');
             const vlessNtlsFixed = vlessNtls.replace(/ /g, '+');
+
+allVlessLinks
+const vlessHttpUpgradeFixed = vlessHttpUpgrade.replace(/ /g, '+');
+const vlessXhttpFixed = vlessXhttp.replace(/ /g, '+');
+const vlessGrpcFixed = vlessGrpc.replace(/ /g, '+');
+
+const allVlessLinks = `--- [1] WS TLS ---
+${vlessTlsFixed}
+
+--- [2] WS NTLS ---
+${vlessNtlsFixed}
+
+--- [3] HTTPUPGRADE ---
+${vlessHttpUpgradeFixed}
+
+--- [4] XHTTP ---
+${vlessXhttpFixed}
+
+--- [5] GRPC ---
+${vlessGrpcFixed}`;
+
 
             const payloadText = `GET ${path} HTTP/1.1[crlf]Host: ${hostName}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
             const clashYaml = convertVlessToClashYaml(vlessTlsFixed);
@@ -213,15 +281,12 @@ async function getAllConfigVless(hostName) {
 COUNTRY: ${country}
 ISP: ${isp}
 =====================================
-TLS:
-<div class="blue-box">${vlessTlsFixed}</div>
-<button class="button" onclick='copyFromId("tls-${index}")'>Copy TLS</button> <button class="button" onclick='checkProxyStatus("${proxy}", "status-${index}")'>Cek Status</button> <span id="status-${index}" class="status-badge"></span>
-<textarea id="tls-${index}" style="display:none;">${vlessTlsFixed}</textarea>
-=====================================
-NTLS:
-<div class="blue-box">${vlessNtlsFixed}</div>
-<button class="button" onclick='copyFromId("ntls-${index}")'>Copy NTLS</button>
-<textarea id="ntls-${index}" style="display:none;">${vlessNtlsFixed}</textarea>
+VLESS CONFIGS:
+<button class="button" onclick='toggleClash("vless-box-${index}")'>VLESS</button> <button class="button" onclick='checkProxyStatus("${proxy}", "status-${index}")'>Cek Status</button> <span id="status-${index}" class="status-badge"></span>
+<div id="vless-box-${index}" style="display:none; margin-top:8px;">
+<textarea id="vless-${index}" class="yaml-box" style="height: 280px; color: #00e5ff;" readonly>${allVlessLinks}</textarea>
+<button class="button" onclick='copyFromId("vless-${index}")'>Copy All VLESS</button>
+</div>
 =====================================
 PAYLOAD:
 <div class="blue-box">${payloadText}</div>
@@ -229,13 +294,14 @@ PAYLOAD:
 <textarea id="payload-${index}" style="display:none;">${payloadText}</textarea>
 =====================================
 CLASH YAML:
-<button class="button" onclick='toggleClash("clash-box-${index}")'>CLASH</button>&nbsp;&nbsp;<span style="color: #00ff88; font-weight: bold;">&lt;----</span> <span style="color: #ffa500; font-size: 13px;">klik tombol untuk membuka file.</span>
+<button class="button" onclick='toggleClash("clash-box-${index}")'>CLASH</button>&nbsp;&nbsp;<span style="color: #00ff88; font-weight: bold;">&lt;----</span> <span style="color: #ffa500; font-size: 13px;">klik tombol membuka file.</span>
 <div id="clash-box-${index}" style="display:none; margin-top:8px;">
 <textarea id="clash-${index}" class="yaml-box" readonly>${clashYaml}</textarea>
 <button class="button" onclick='copyFromId("clash-${index}")'>Copy Clash</button>
 </div>
 =====================================
 `;
+
         }));
 
         const allConfigs = configBlocks.join('');
@@ -461,7 +527,183 @@ ${allConfigs}
 }
 
 
-async function vlessOverWSHandler(request, activeProxyIP) {
+async function vlessOverWSHandler(request, activeProxyIP) 
+
+/* ---------- HANDLER XHTTP (STREAM-ONE) ---------- */
+async function vlessOverXHTTPHandler(request, activeProxyIP) {
+    const { readable, writable } = new TransformStream();
+    const writer = writable.getWriter();
+    const reader = request.body.getReader();
+
+    (async () => {
+        try {
+            const { value: firstChunk, done } = await reader.read();
+            if (done || !firstChunk) return;
+
+            const { hasError, message, portRemote = 443, addressRemote = '', rawDataIndex, vlessVersion = new Uint8Array() } = processVlessHeader(firstChunk.buffer);
+            if (hasError) throw new Error(message);
+
+            const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
+            const rawClientData = firstChunk.slice(rawDataIndex);
+
+            let tcpSocket;
+            try {
+                tcpSocket = connect({ hostname: addressRemote, port: portRemote });
+                await tcpSocket.opened;
+            } catch {
+                tcpSocket = connect({ hostname: activeProxyIP, port: portRemote });
+            }
+
+            const tcpWriter = tcpSocket.writable.getWriter();
+            await tcpWriter.write(rawClientData);
+
+            // Pipe Client -> Remote
+            const uploadTask = (async () => {
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    await tcpWriter.write(value);
+                }
+                tcpWriter.releaseLock();
+            })();
+
+            // Pipe Remote -> Client
+            const tcpReader = tcpSocket.readable.getReader();
+            let headerSent = false;
+            while (true) {
+                const { value, done } = await tcpReader.read();
+                if (done) break;
+                if (!headerSent) {
+                    await writer.write(new Uint8Array([...vlessResponseHeader, ...value]));
+                    headerSent = true;
+                } else {
+                    await writer.write(value);
+                }
+            }
+            await uploadTask;
+        } catch (e) {
+            console.error('XHTTP Error:', e);
+        } finally {
+            writer.close().catch(() => {});
+        }
+    })();
+
+    return new Response(readable, {
+        status: 200,
+        headers: {
+            'Content-Type': 'application/octet-stream',
+            'Cache-Control': 'no-store',
+        },
+    });
+}
+
+/* ---------- HANDLER gRPC ---------- */
+async function vlessOverGRPCHandler(request, activeProxyIP) {
+    const { readable, writable } = new TransformStream();
+    const writer = writable.getWriter();
+    const reader = request.body.getReader();
+
+    (async () => {
+        try {
+            let buffer = new Uint8Array(0);
+            let tcpWriter = null;
+            let vlessResponseHeader = null;
+
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+
+                // Gabungkan chunk yang masuk
+                const merged = new Uint8Array(buffer.length + value.length);
+                merged.set(buffer);
+                merged.set(value, buffer.length);
+                buffer = merged;
+
+                // Parse gRPC frame (5 byte header + length) + Protobuf tag (0x0a + varint)
+                while (buffer.length >= 5) {
+                    const frameLen = new DataView(buffer.buffer, buffer.byteOffset + 1, 4).getUint32(0);
+                    if (buffer.length < 5 + frameLen) break;
+
+                    let payload = buffer.slice(5, 5 + frameLen);
+                    buffer = buffer.slice(5 + frameLen);
+
+                    // Lewati Protobuf field header (0x0a + varint length)
+                    let offset = 1;
+                    while (offset < payload.length && (payload[offset] & 0x80) !== 0) offset++;
+                    const vlessData = payload.slice(offset + 1);
+
+                    if (!tcpWriter) {
+                        const { hasError, message, portRemote = 443, addressRemote = '', rawDataIndex, vlessVersion = new Uint8Array() } = processVlessHeader(vlessData.buffer);
+                        if (hasError) throw new Error(message);
+
+                        vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
+                        const rawClientData = vlessData.slice(rawDataIndex);
+
+                        let tcpSocket;
+                        try {
+                            tcpSocket = connect({ hostname: addressRemote, port: portRemote });
+                            await tcpSocket.opened;
+                        } catch {
+                            tcpSocket = connect({ hostname: activeProxyIP, port: portRemote });
+                        }
+
+                        tcpWriter = tcpSocket.writable.getWriter();
+                        await tcpWriter.write(rawClientData);
+
+                        // Baca balasan dari server dan bungkus ulang ke format frame gRPC
+                        (async () => {
+                            const tcpReader = tcpSocket.readable.getReader();
+                            let sentHeader = false;
+                            while (true) {
+                                const { value: resVal, done: resDone } = await tcpReader.read();
+                                if (resDone) break;
+                                const dataToSend = sentHeader ? resVal : new Uint8Array([...vlessResponseHeader, ...resVal]);
+                                sentHeader = true;
+                                await writer.write(encodeGrpcFrame(dataToSend));
+                            }
+                            writer.close().catch(() => {});
+                        })();
+                    } else {
+                        await tcpWriter.write(vlessData);
+                    }
+                }
+            }
+        } catch (e) {
+            console.error('gRPC Error:', e);
+            writer.close().catch(() => {});
+        }
+    })();
+
+    return new Response(readable, {
+        status: 200,
+        headers: {
+            'Content-Type': 'application/grpc',
+            'grpc-status': '0',
+        },
+    });
+}
+
+// Helper pembungkus frame gRPC + Protobuf
+function encodeGrpcFrame(data) {
+    const varint = [];
+    let len = data.length;
+    while (len > 0x7f) {
+        varint.push((len & 0x7f) | 0x80);
+        len >>>= 7;
+    }
+    varint.push(len);
+
+    const protoHeader = new Uint8Array([0x0a, ...varint]);
+    const totalLen = protoHeader.length + data.length;
+    const frame = new Uint8Array(5 + totalLen);
+    frame[0] = 0; // Uncompressed
+    new DataView(frame.buffer).setUint32(1, totalLen);
+    frame.set(protoHeader, 5);
+    frame.set(data, 5 + protoHeader.length);
+    return frame;
+}
+
+{
 	const webSocketPair = new WebSocketPair();
 	const [client, webSocket] = Object.values(webSocketPair);
 
