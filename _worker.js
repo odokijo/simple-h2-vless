@@ -181,31 +181,42 @@ function convertVlessToClashYaml(vlessUrl) {
 
 /* ---------- MAIN WORKER ---------- */
 
+/* ---------- PERBAIKAN FUNGSI getAllConfigVless ---------- */
 async function getAllConfigVless(hostName) {
     try {
-        let allConfigs = '';
-        let index = 0;
-        for (const entry of listProxy) {
-            index++;
+        const configBlocks = await Promise.all(listProxy.map(async (entry, idx) => {
+            const index = idx + 1;
             const { path, proxy } = entry;
-            const response = await fetch(`https://ipwhois.app{proxy}`);
-            const data = await response.json();
+            let country = 'Unknown';
+            let countryCode = 'XX';
+            let isp = 'Cloudflare Proxy';
+
+            try {
+                const response = await fetch(`https://ipwhois.app{proxy}`);
+                if (response.ok) {
+                    const data = await response.json();
+                    if (data.success !== false) {
+                        country = data.country || country;
+                        countryCode = data.country_code || countryCode;
+                        isp = data.isp || isp;
+                    }
+                }
+            } catch (e) {
+                // Abaikan jika API limit, tetap lanjutkan generate config
+            }
+
             const pathFixed = encodeURIComponent(path);
-            const vlessTls = `vless://bexnxx\u0040${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${data.isp} (${data.country_code})`;
-            const vlessNtls = `vless://bexnxx\u0040${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${data.isp} (${data.country_code})`;
+            const vlessTls = `vless://bexnxx@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
+            const vlessNtls = `vless://bexnxx@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode})`;
             const vlessTlsFixed = vlessTls.replace(/ /g, '+');
             const vlessNtlsFixed = vlessNtls.replace(/ /g, '+');
 
             const payloadText = `GET ${path} HTTP/1.1[crlf]Host: ${hostName}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
             const clashYaml = convertVlessToClashYaml(vlessTlsFixed);
 
-            allConfigs += 
-`PATH: ${path}
-COUNTRY: ${data.country}
-ISP: ${data.isp}
-IP PROXY: ${proxy}
-<button class="button check-btn" data-ip="${proxy}" data-idx="${index}" onclick='checkServerStatus("${proxy}", ${index})'>Check Status</button>
-<div id="status-box-${index}" class="status-box">Detail: - | Status: Belum dicek</div>
+            return `PATH: ${path}
+COUNTRY: ${country}
+ISP: ${isp}
 =====================================
 TLS:
 ${vlessTlsFixed}
@@ -230,7 +241,11 @@ CLASH YAML:
 </div>
 =====================================
 `;
-        }
+        }));
+
+        const allConfigs = configBlocks.join('');
+        // (Biarkan bagian return htmlConfigs sama seperti kode asli Anda)
+
 
         const htmlConfigs = `
 <!DOCTYPE html>
