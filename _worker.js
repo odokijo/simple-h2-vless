@@ -287,6 +287,7 @@ ${clashHu.replace('proxies:\n', '')}
 ${clashGrpc.replace('proxies:\n', '')}
 ${clashXhttp.replace('proxies:\n', '')}`;
 
+
             const payloadText = `GET ${path} HTTP/1.1[crlf]Host: ${hostName}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
             const clashYaml = convertVlessToClashYaml(vlessTlsFixed);
 
@@ -443,7 +444,7 @@ support WS xhttp grpc httpupgrage
 </div>
 ${allConfigs}
     </pre>
-	
+
         <div class="footer-section">
         <button class="button" onclick="checkAllStatus()">Check All Status</button>
         <div style="color: #FFFF00; font-size: 12px; margin-top: 8px; margin-bottom: 4px;">membutuhkan 5 sampai 10 menit untuk cek semua proxy.</div>
