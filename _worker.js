@@ -201,8 +201,8 @@ async function getAllConfigVless(hostName) {
             }
 
             const pathFixed = encodeURIComponent(path);
-            const vlessTls = `vless://master-legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
-            const vlessNtls = `vless://master-legend@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode})`;
+            const vlessTls = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
+            const vlessNtls = `vless://legend@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode})`;
             const vlessTlsFixed = vlessTls.replace(/ /g, '+');
             const vlessNtlsFixed = vlessNtls.replace(/ /g, '+');
 
@@ -229,7 +229,7 @@ PAYLOAD:
 <textarea id="payload-${index}" style="display:none;">${payloadText}</textarea>
 =====================================
 CLASH YAML:
-<button class="button" onclick='toggleClash("clash-box-${index}")'>CLASH</button>
+<button class="button" onclick='toggleClash("clash-box-${index}")'>CLASH</button>&nbsp;&nbsp;<span style="color: #00ff88; font-weight: bold;">&lt;----</span> <span style="color: #ffa500; font-size: 11px;">klik tombol untuk membuka file.</span>
 <div id="clash-box-${index}" style="display:none; margin-top:8px;">
 <textarea id="clash-${index}" class="yaml-box" readonly>${clashYaml}</textarea>
 <button class="button" onclick='copyFromId("clash-${index}")'>Copy Clash</button>
@@ -347,11 +347,14 @@ CLASH YAML:
 ${allConfigs}
     </pre>
 
-    <div class="footer-section">
+        <div class="footer-section">
         <button class="button" onclick="checkAllStatus()">Check All Status</button>
+        <div style="color: #ffffff; font-size: 12px; margin-top: 8px; margin-bottom: 4px;">membutuhkan 5 sampai 10 menit untuk cek semua proxy.</div>
         <textarea id="all-status-output" class="footer-textarea status-area" readonly placeholder="Klik tombol 'Check All Status' untuk mengecek semua proxy..."></textarea>
         <textarea class="footer-textarea thanks-area" readonly>terimakasih atas kunjungannya ke website kami.</textarea>
         <textarea class="footer-textarea copyright-area" readonly>@ November 2026</textarea>
+    </div>
+        <textarea class="footer-textarea copyright-area" readonly><a href="https://t.me/+TFI-sffTaTo0Mjll">Follow kami di telegram</a></textarea>
     </div>
 
     <script>
