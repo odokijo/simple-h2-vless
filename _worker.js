@@ -229,7 +229,7 @@ PAYLOAD:
 <textarea id="payload-${index}" style="display:none;">${payloadText}</textarea>
 =====================================
 CLASH YAML:
-<button class="button" onclick='toggleClash("clash-box-${index}")'>CLASH</button>&nbsp;&nbsp;<span style="color: #00ff88; font-weight: bold;">&lt;----</span> <span style="color: #ffa500; font-size: 11px;">klik tombol untuk membuka file.</span>
+<button class="button" onclick='toggleClash("clash-box-${index}")'>CLASH</button>&nbsp;&nbsp;<span style="color: #00ff88; font-weight: bold;">&lt;----</span> <span style="color: #ffa500; font-size: 13px;">klik tombol untuk membuka file.</span>
 <div id="clash-box-${index}" style="display:none; margin-top:8px;">
 <textarea id="clash-${index}" class="yaml-box" readonly>${clashYaml}</textarea>
 <button class="button" onclick='copyFromId("clash-${index}")'>Copy Clash</button>
@@ -337,25 +337,51 @@ CLASH YAML:
             font-weight: bold;
             resize: none;
         }
+        .indigo-box {
+            background-color: #4B0082;
+            color: #000000;
+            border: 4px solid #00ff00;
+            border-radius: 5px;
+            padding: 10px;
+            margin-top: 4px;
+            margin-bottom: 4px;
+            font-family: monospace;
+            font-size: 12px;
+            word-break: break-all;
+        }
+    
     </style>
 </head>
 <body>
     <pre>
+<div class="indigo-box" style="text-align: center;">
 =====================================
-  ALL VLESS, PAYLOAD & CLASH YAML
+<span style="color: #FF0000; font-size: 22px; font-weight: bold;">ALL VLESS, PAYLOAD & CLASH YAML.</span>
 =====================================
+</div>
 ${allConfigs}
     </pre>
 
         <div class="footer-section">
         <button class="button" onclick="checkAllStatus()">Check All Status</button>
-        <div style="color: #ffffff; font-size: 12px; margin-top: 8px; margin-bottom: 4px;">membutuhkan 5 sampai 10 menit untuk cek semua proxy.</div>
+        <div style="color: #FFFF00; font-size: 12px; margin-top: 8px; margin-bottom: 4px;">membutuhkan 5 sampai 10 menit untuk cek semua proxy.</div>
         <textarea id="all-status-output" class="footer-textarea status-area" readonly placeholder="Klik tombol 'Check All Status' untuk mengecek semua proxy..."></textarea>
         <textarea class="footer-textarea thanks-area" readonly>terimakasih atas kunjungannya ke website kami.</textarea>
         <textarea class="footer-textarea copyright-area" readonly>@ November 2026</textarea>
     </div>
-        <textarea class="footer-textarea copyright-area" readonly><a href="https://t.me/+TFI-sffTaTo0Mjll">Follow kami di telegram</a></textarea>
-    </div>
+    
+<br><p>
+<div style="margin-top: 10px; margin-bottom: 10px;">
+    <a href="https://t.me/+TFI-sffTaTo0Mjll" target="_blank" style="color: #00ff88; font-weight: bold; text-decoration: underline;">
+        Kunjungi Chanel Telegram Kami
+    </a>
+</div></p></br>
+
+<br><p>
+<div style="margin-top: 10px; margin-bottom: 10px;">
+    <a href="https://singbox.netq.me/" target="_blank" style="color: #00ff88; font-weight: bold; text-decoration: underline;">convert to singbox bfr/bfm, singbox nekoclash, proxy-openclash, openclash config</a>
+</div></p></br>
+
 
     <script>
         const proxyListClient = ${proxyJsonSafe};
