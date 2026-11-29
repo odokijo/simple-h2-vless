@@ -165,18 +165,22 @@ function convertVlessToClashYaml(vlessUrl) {
 
 async function getAllConfigVless(hostName) {
     try {
-                    const prefix = path.replace(/[^a-z]/gi, '').toUpperCase();
-            const countryMap = {
-                ID: 'Indonesia',
-                SG: 'Singapore',
-                MY: 'Malaysia',
-                JP: 'Japan',
-                CH: 'Switzerland',
-                IN: 'India',
-                NL: 'Netherlands',
-                US: 'United States',
-                AU: 'Australia'
-            };
+        const countryMap = {
+            ID: 'Indonesia',
+            SG: 'Singapore',
+            MY: 'Malaysia',
+            JP: 'Japan',
+            CH: 'Switzerland',
+            IN: 'India',
+            NL: 'Netherlands',
+            US: 'United States',
+            AU: 'Australia'
+        };
+
+        const configBlocks = await Promise.all(listProxy.map(async (entry, idx) => {
+            const index = idx + 1;
+            const { path, proxy } = entry;
+            const prefix = path.replace(/[^a-z]/gi, '').toUpperCase();
 
             let country = countryMap[prefix] || 'Unknown';
             let countryCode = prefix || 'XX';
@@ -193,12 +197,12 @@ async function getAllConfigVless(hostName) {
                     }
                 }
             } catch (e) {
-                // Jika API limit, otomatis memakai data cadangan (countryMap)
+                // Otomatis pakai fallback countryMap jika API limit
             }
 
             const pathFixed = encodeURIComponent(path);
-            const vlessTls = `vless://Master-Legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
-            const vlessNtls = `vless://Master-Legend@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode})`;
+            const vlessTls = `vless://bexnxx@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
+            const vlessNtls = `vless://bexnxx@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode})`;
             const vlessTlsFixed = vlessTls.replace(/ /g, '+');
             const vlessNtlsFixed = vlessNtls.replace(/ /g, '+');
 
@@ -235,9 +239,9 @@ CLASH YAML:
         }));
 
         const allConfigs = configBlocks.join('');
+        const proxyJsonSafe = JSON.stringify(listProxy);
 
-                const htmlConfigs = `
-<!DOCTYPE html>
+        const htmlConfigs = `<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -345,21 +349,18 @@ ${allConfigs}
 
     <div class="footer-section">
         <button class="button" onclick="checkAllStatus()">Check All Status</button>
-        
         <textarea id="all-status-output" class="footer-textarea status-area" readonly placeholder="Klik tombol 'Check All Status' untuk mengecek semua proxy..."></textarea>
-        
         <textarea class="footer-textarea thanks-area" readonly>terimakasih atas kunjungannya ke website kami.</textarea>
-        
         <textarea class="footer-textarea copyright-area" readonly>@ November 2026</textarea>
     </div>
 
     <script>
-        const proxyListClient = ${JSON.stringify(listProxy)};
+        const proxyListClient = ${proxyJsonSafe};
 
         async function checkAllStatus() {
             const outputBox = document.getElementById("all-status-output");
-            outputBox.value = "Sedang mengecek semua proxy, mohon tunggu...\n";
-            let results = [];
+            outputBox.value = "Sedang mengecek semua proxy, mohon tunggu...\\n";
+            const results = [];
 
             for (let i = 0; i < proxyListClient.length; i++) {
                 const item = proxyListClient[i];
@@ -376,7 +377,7 @@ ${allConfigs}
                 } catch (e) {
                     results.push("proxy " + num + " (" + cleanPath + ") hasil= error, gagal cek");
                 }
-                outputBox.value = results.join("\n");
+                outputBox.value = results.join("\\n");
             }
         }
 
@@ -399,6 +400,7 @@ ${allConfigs}
                 statusEl.textContent = "● Gagal Cek";
             }
         }
+
         function toggleClash(boxId) {
             const box = document.getElementById(boxId);
             if (box.style.display === "none") {
@@ -407,14 +409,15 @@ ${allConfigs}
                 box.style.display = "none";
             }
         }
+
         function copyFromId(elementId) {
             const el = document.getElementById(elementId);
             const text = el.value;
             navigator.clipboard.writeText(text)
-                .then(() => {
+                .then(function() {
                     alert("Copied to clipboard!");
                 })
-                .catch((err) => {
+                .catch(function(err) {
                     console.error("Failed to copy to clipboard:", err);
                 });
         }
@@ -427,6 +430,7 @@ ${allConfigs}
         return "An error occurred while generating the VLESS configurations.";
     }
 }
+
 
 async function vlessOverWSHandler(request, activeProxyIP) {
 	const webSocketPair = new WebSocketPair();
