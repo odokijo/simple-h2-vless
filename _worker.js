@@ -425,9 +425,12 @@ CLASH YAML:
 <span style="color: #FF0000; font-size: 22px; font-weight: bold;">ALL VLESS, PAYLOAD &    CLASH YAML.</span>
 =====================================
 </div>
+<div class="blue-box" style="text-align: center; font-weight: bold; font-size: 14px; color: #ffffff;">
+support WS xhttp grpc httpupgrage
+</div>
 ${allConfigs}
     </pre>
-
+	
         <div class="footer-section">
         <button class="button" onclick="checkAllStatus()">Check All Status</button>
         <div style="color: #FFFF00; font-size: 12px; margin-top: 8px; margin-bottom: 4px;">membutuhkan 5 sampai 10 menit untuk cek semua proxy.</div>
