@@ -240,18 +240,12 @@ async function getAllConfigVless(hostName) {
                 // Otomatis pakai fallback countryMap jika API limit
             }
 
-            const pathFixed = encodeURIComponent(path);
-const vlessHttpUpgrade = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=httpupgrade&host=${hostName}&path=${pathFixed}#${isp} (${countryCode}) [HTTPUpgrade]`;
-
-const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=stream-one#${isp} (${countryCode}) [XHTTP]`;
-
-const vlessGrpc = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=grpc&serviceName=${path.replace('/', '')}&mode=gun#${isp} (${countryCode}) [gRPC]`;
-
+                        const pathFixed = encodeURIComponent(path);
+            const vlessHttpUpgrade = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=httpupgrade&host=${hostName}&path=${pathFixed}#${isp} (${countryCode}) [HTTPUpgrade]`;
+            const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=stream-one#${isp} (${countryCode}) [XHTTP]`;
+            const vlessGrpc = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=grpc&serviceName=${path.replace('/', '')}&mode=gun#${isp} (${countryCode}) [gRPC]`;
             const vlessTls = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
-
             const vlessNtls = `vless://legend@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode})`;
-            const vlessTlsFixed = vlessTls.replace(/ /g, '+');
-            const vlessNtlsFixed = vlessNtls.replace(/ /g, '+');
 
             const vlessTlsFixed = vlessTls.replace(/ /g, '+');
             const vlessNtlsFixed = vlessNtls.replace(/ /g, '+');
@@ -542,10 +536,7 @@ ${allConfigs}
     } catch (error) {
         return "An error occurred while generating the VLESS configurations.";
     }
-}
-
-
-async function vlessOverWSHandler(request, activeProxyIP) 
+} 
 
 /* ---------- HANDLER XHTTP (STREAM-ONE) ---------- */
 async function vlessOverXHTTPHandler(request, activeProxyIP) {
@@ -721,9 +712,10 @@ function encodeGrpcFrame(data) {
     return frame;
 }
 
-{
+async function vlessOverWSHandler(request, activeProxyIP) {
 	const webSocketPair = new WebSocketPair();
 	const [client, webSocket] = Object.values(webSocketPair);
+    // ... sisa isi fungsi tetap sama ...
 
 	webSocket.accept();
 
