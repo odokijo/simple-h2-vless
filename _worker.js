@@ -240,7 +240,7 @@ async function getAllConfigVless(hostName) {
                 // Otomatis pakai fallback countryMap jika API limit
             }
 
-                        const pathFixed = encodeURIComponent(path);
+            const pathFixed = encodeURIComponent(path);
             const vlessHttpUpgrade = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=httpupgrade&host=${hostName}&path=${pathFixed}#${isp} (${countryCode}) [HTTPUpgrade]`;
             const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=stream-one#${isp} (${countryCode}) [XHTTP]`;
             const vlessGrpc = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=grpc&serviceName=${path.replace('/', '')}&mode=gun#${isp} (${countryCode}) [gRPC]`;
@@ -280,7 +280,7 @@ ${clashWs.replace('proxies:\n', '')}
 ${clashHu.replace('proxies:\n', '')}
 ${clashGrpc.replace('proxies:\n', '')}
 ${clashXhttp.replace('proxies:\n', '')}`;
-
+                       
 
             const payloadText = `GET ${path} HTTP/1.1[crlf]Host: ${hostName}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
             const clashYaml = convertVlessToClashYaml(vlessTlsFixed);
