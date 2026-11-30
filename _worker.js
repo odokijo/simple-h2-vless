@@ -67,7 +67,7 @@ export default {
                 }
             }
 
-                       // 1. Resolve Proxy IP berdasarkan Path (Mendukung WS, HTTPUpgrade, XHTTP, dan gRPC)
+            // 1. Resolve Proxy IP berdasarkan Path (Mendukung WS, WS-ED, XHTTP, dan gRPC)
             let matchedProxy = null;
             for (const entry of listProxy) {
                 const cleanName = entry.path.replace('/', '');
@@ -82,16 +82,16 @@ export default {
                 }
             }
 
-            // 2. Tangani Koneksi VLESS (WS, HTTPUpgrade, XHTTP, gRPC)
+            // 2. Tangani Koneksi VLESS (WS, WS-ED, XHTTP, gRPC)
             const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
 
             if (matchedProxy) {
-                // A. Mode WebSocket & HTTPUpgrade
+                // A. Mode WebSocket & WebSocket Early-Data
                 if (upgradeHeader.toLowerCase() === 'websocket') {
                     return await vlessOverWSHandler(request, matchedProxy);
                 }
 
-                // B. Mode gRPC (HTTP/2 POST application/grpc)
+                // B. Mode gRPC (HTTP/2 POST dengan Content-Type application/grpc)
                 if (request.method === 'POST' && contentType.startsWith('application/grpc')) {
                     return await vlessOverGRPCHandler(request, matchedProxy);
                 }
@@ -101,7 +101,6 @@ export default {
                     return await vlessOverXHTTPHandler(request, matchedProxy);
                 }
             }
-
 
             // 3. Tangani Payload Ping / Keep-Alive
             if (matchedProxy && !userAgent.includes('mozilla')) {
@@ -149,7 +148,7 @@ function stripSplitHttpPayload(chunk) {
     return chunk;
 }
 
-/* ---------- CONVERTER VLESS TO CLASH YAML (WS, HTTPUPGRADE, GRPC, XHTTP) ---------- */
+/* ---------- CONVERTER VLESS TO CLASH YAML (WS, WS-ED, GRPC, XHTTP) ---------- */
 
 function convertVlessToClashYaml(vlessUrl) {
     const url = new URL(vlessUrl);
@@ -171,13 +170,6 @@ function convertVlessToClashYaml(vlessUrl) {
         networkOpts = `    network: grpc
     grpc-opts:
       grpc-service-name: ${serviceName}`;
-    } else if (type === 'httpupgrade') {
-        networkOpts = `    network: ws
-    ws-opts:
-      path: ${path}
-      v2ray-http-upgrade: true
-      headers:
-        Host: ${host}`;
     } else if (type === 'xhttp') {
         networkOpts = `    network: xhttp
     xhttp-opts:
@@ -205,7 +197,7 @@ function convertVlessToClashYaml(vlessUrl) {
 ${networkOpts}`;
 }
 
-/* ---------- MAIN WORKER ---------- */
+/* ---------- MAIN WORKER (UI GENERATOR) ---------- */
 
 async function getAllConfigVless(hostName) {
     try {
@@ -231,8 +223,9 @@ async function getAllConfigVless(hostName) {
             let isp = `${country} Server`;
 
             try {
-                const response = await fetch(`https://ipwho.is{proxy}`);
-                if (response.ok) {
+                // 1. Perbaikan di dalam fungsi getAllConfigVless:
+const response = await fetch(`https://ipwho.is{proxy}`);
+            if (response.ok) {
                     const data = await response.json();
                     if (data.success) {
                         country = data.country || country;
@@ -241,20 +234,19 @@ async function getAllConfigVless(hostName) {
                     }
                 }
             } catch (e) {
-                // Otomatis pakai fallback countryMap jika API limit
+                // Pakai fallback countryMap jika API limit
             }
 
             const pathFixed = encodeURIComponent(path);
-            const vlessHttpUpgrade = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}%3Fed%3D2560#${isp} (${countryCode}) [WS-ED]`;
+            const vlessWsEd = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}%3Fed%3D2560#${isp} (${countryCode}) [WS-ED]`;
             const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=stream-one#${isp} (${countryCode}) [XHTTP]`;
             const vlessGrpc = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=grpc&serviceName=${path.replace('/', '')}&mode=gun#${isp} (${countryCode}) [gRPC]`;
             const vlessTls = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
-
             const vlessNtls = `vless://legend@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode})`;
 
             const vlessTlsFixed = vlessTls.replace(/ /g, '+');
             const vlessNtlsFixed = vlessNtls.replace(/ /g, '+');
-            const vlessHttpUpgradeFixed = vlessHttpUpgrade.replace(/ /g, '+');
+            const vlessWsEdFixed = vlessWsEd.replace(/ /g, '+');
             const vlessXhttpFixed = vlessXhttp.replace(/ /g, '+');
             const vlessGrpcFixed = vlessGrpc.replace(/ /g, '+');
 
@@ -264,10 +256,10 @@ ${vlessTlsFixed}
 --- WS NTLS ---
 ${vlessNtlsFixed}
 
---- HTTPUPGRADE ---
-${vlessHttpUpgradeFixed}
+--- WS EARLY-DATA (0-RTT) ---
+${vlessWsEdFixed}
 
---- XHTTP ---
+--- XHTTP (STREAM-ONE) ---
 ${vlessXhttpFixed}
 
 --- GRPC ---
@@ -276,13 +268,13 @@ ${vlessGrpcFixed}`;
             const payloadText = `GET ${path} HTTP/1.1[crlf]Host: ${hostName}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
 
             const clashWs = convertVlessToClashYaml(vlessTlsFixed);
-            const clashHu = convertVlessToClashYaml(vlessHttpUpgradeFixed);
+            const clashWsEd = convertVlessToClashYaml(vlessWsEdFixed);
             const clashGrpc = convertVlessToClashYaml(vlessGrpcFixed);
             const clashXhttp = convertVlessToClashYaml(vlessXhttpFixed);
 
             const clashYaml = `proxies:
 ${clashWs.replace('proxies:\n', '')}
-${clashHu.replace('proxies:\n', '')}
+${clashWsEd.replace('proxies:\n', '')}
 ${clashGrpc.replace('proxies:\n', '')}
 ${clashXhttp.replace('proxies:\n', '')}`;
 
@@ -433,8 +425,7 @@ CLASH YAML:
 =====================================
 </div>
 <div class="blue-box" style="text-align: center; font-weight: bold; font-size: 14px; color: #ffffff;">
-support= WS Xhttp 
-grpc httpUpgrade
+support= WS, WS-ED, XHTTP &amp; gRPC
 </div>
 ${allConfigs}
     </pre>
@@ -536,8 +527,7 @@ ${allConfigs}
     }
 }
 
-
-/* ---------- HELPER KONEKSI TCP + RETRY PROXY IP ---------- */
+/* ---------- HELPER KONEKSI TCP + RETRY PROXY IP (ANTI ERROR 1003) ---------- */
 
 async function connectWithFallback(addressRemote, portRemote, rawClientData, activeProxyIP) {
     // 1. Coba koneksi langsung terlebih dahulu
@@ -558,11 +548,11 @@ async function connectWithFallback(addressRemote, portRemote, rawClientData, act
         }
         directSocket.close();
     } catch (e) {
-        // Lanjut ke fallback Proxy IP jika terblokir Cloudflare (Error 1003)
+        // Fallback otomatis ke activeProxyIP jika gagal/terblokir CDN Cloudflare
     }
 
     // 2. Fallback menggunakan activeProxyIP
-    const proxySocket = connect({ hostname: activeProxyIP, port: portRemote });
+    const proxySocket = connect({ hostname: activeProxyIP || proxyIP, port: portRemote });
     const proxyWriter = proxySocket.writable.getWriter();
     await proxyWriter.write(rawClientData);
     proxyWriter.releaseLock();
@@ -584,7 +574,8 @@ async function vlessOverXHTTPHandler(request, activeProxyIP) {
             const { value: firstChunk, done } = await reader.read();
             if (done || !firstChunk) return;
 
-            const { hasError, message, portRemote = 443, addressRemote = '', rawDataIndex, vlessVersion = new Uint8Array() } = processVlessHeader(firstChunk.buffer);
+            const buffer = firstChunk.buffer.slice(firstChunk.byteOffset, firstChunk.byteOffset + firstChunk.byteLength);
+            const { hasError, message, portRemote = 443, addressRemote = '', rawDataIndex, vlessVersion = new Uint8Array() } = processVlessHeader(buffer);
             if (hasError) throw new Error(message);
 
             const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
@@ -669,7 +660,8 @@ async function vlessOverGRPCHandler(request, activeProxyIP) {
                     const vlessData = payload.slice(offset + 1);
 
                     if (!tcpWriter) {
-                        const { hasError, message, portRemote = 443, addressRemote = '', rawDataIndex, vlessVersion = new Uint8Array() } = processVlessHeader(vlessData.buffer);
+                        const vlessBuffer = vlessData.buffer.slice(vlessData.byteOffset, vlessData.byteOffset + vlessData.byteLength);
+                        const { hasError, message, portRemote = 443, addressRemote = '', rawDataIndex, vlessVersion = new Uint8Array() } = processVlessHeader(vlessBuffer);
                         if (hasError) throw new Error(message);
 
                         const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
@@ -718,7 +710,26 @@ async function vlessOverGRPCHandler(request, activeProxyIP) {
     });
 }
 
-/* ---------- HANDLER WEBSOCKET & HTTPUPGRADE ---------- */
+function encodeGrpcFrame(data) {
+    const varint = [];
+    let len = data.length;
+    while (len > 0x7f) {
+        varint.push((len & 0x7f) | 0x80);
+        len >>>= 7;
+    }
+    varint.push(len);
+
+    const protoHeader = new Uint8Array([0x0a, ...varint]);
+    const totalLen = protoHeader.length + data.length;
+    const frame = new Uint8Array(5 + totalLen);
+    frame[0] = 0;
+    new DataView(frame.buffer).setUint32(1, totalLen);
+    frame.set(protoHeader, 5);
+    frame.set(data, 5 + protoHeader.length);
+    return frame;
+}
+
+/* ---------- HANDLER WEBSOCKET & WS EARLY-DATA ---------- */
 
 async function vlessOverWSHandler(request, activeProxyIP) {
 	const webSocketPair = new WebSocketPair();
@@ -762,7 +773,6 @@ async function vlessOverWSHandler(request, activeProxyIP) {
 				return;
 			}
 
-			// Pastikan chunk bertipe ArrayBuffer
 			const buffer = chunk instanceof ArrayBuffer ? chunk : chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
 
 			const {
@@ -789,6 +799,8 @@ async function vlessOverWSHandler(request, activeProxyIP) {
 			const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
 			const rawClientData = buffer.slice(rawDataIndex);
 
+// 2. Perbaikan di dalam fungsi handleUDPOutBound:
+const resp = await fetch('https://1.1.1', {
 			if (isDns) {
 				const { write } = await handleUDPOutBound(webSocket, vlessResponseHeader, log);
 				udpStreamWrite = write;
