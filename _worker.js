@@ -67,15 +67,10 @@ export default {
                 }
             }
 
-                       // 1. Resolve Proxy IP berdasarkan Path (Mendukung WS, HTTPUpgrade, XHTTP, dan gRPC)
+            // 1. Resolve Proxy IP berdasarkan Path
             let matchedProxy = null;
             for (const entry of listProxy) {
-                const cleanName = entry.path.replace('/', '');
-                if (
-                    url.pathname === entry.path ||
-                    url.pathname.startsWith(entry.path + '/') ||
-                    url.pathname.startsWith('/' + cleanName + '/')
-                ) {
+                if (url.pathname.startsWith(entry.path)) {
                     matchedProxy = entry.proxy;
                     proxyIP = entry.proxy;
                     break;
@@ -86,22 +81,21 @@ export default {
             const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
 
             if (matchedProxy) {
-                // A. Mode WebSocket & HTTPUpgrade
+                // A. Mode WebSocket & HTTPUpgrade (keduanya memakai header Upgrade: websocket)
                 if (upgradeHeader.toLowerCase() === 'websocket') {
                     return await vlessOverWSHandler(request, matchedProxy);
                 }
 
-                // B. Mode gRPC (HTTP/2 POST application/grpc)
+                // B. Mode gRPC (menggunakan HTTP/2 POST dengan Content-Type application/grpc)
                 if (request.method === 'POST' && contentType.startsWith('application/grpc')) {
                     return await vlessOverGRPCHandler(request, matchedProxy);
                 }
 
-                // C. Mode XHTTP / SplitHTTP (POST stream-one)
+                // C. Mode XHTTP / SplitHTTP (POST stream-one atau GET+POST)
                 if (request.method === 'POST') {
                     return await vlessOverXHTTPHandler(request, matchedProxy);
                 }
             }
-
 
             // 3. Tangani Payload Ping / Keep-Alive
             if (matchedProxy && !userAgent.includes('mozilla')) {
@@ -245,7 +239,7 @@ async function getAllConfigVless(hostName) {
             }
 
             const pathFixed = encodeURIComponent(path);
-            const vlessHttpUpgrade = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}%3Fed%3D2560#${isp} (${countryCode}) [WS-ED]`;
+            const vlessHttpUpgrade = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=httpupgrade&host=${hostName}&path=${pathFixed}#${isp} (${countryCode}) [HTTPUpgrade]`;
             const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=stream-one#${isp} (${countryCode}) [XHTTP]`;
             const vlessGrpc = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=grpc&serviceName=${path.replace('/', '')}&mode=gun#${isp} (${countryCode}) [gRPC]`;
             const vlessTls = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
@@ -536,42 +530,6 @@ ${allConfigs}
     }
 }
 
-
-/* ---------- HELPER KONEKSI TCP + RETRY PROXY IP ---------- */
-
-async function connectWithFallback(addressRemote, portRemote, rawClientData, activeProxyIP) {
-    // 1. Coba koneksi langsung terlebih dahulu
-    try {
-        const directSocket = connect({ hostname: addressRemote, port: portRemote });
-        const writer = directSocket.writable.getWriter();
-        await writer.write(rawClientData);
-        writer.releaseLock();
-
-        const reader = directSocket.readable.getReader();
-        const firstRead = await Promise.race([
-            reader.read(),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500))
-        ]);
-
-        if (!firstRead.done && firstRead.value && firstRead.value.byteLength > 0) {
-            return { socket: directSocket, reader, firstChunk: firstRead.value };
-        }
-        directSocket.close();
-    } catch (e) {
-        // Lanjut ke fallback Proxy IP jika terblokir Cloudflare (Error 1003)
-    }
-
-    // 2. Fallback menggunakan activeProxyIP
-    const proxySocket = connect({ hostname: activeProxyIP, port: portRemote });
-    const proxyWriter = proxySocket.writable.getWriter();
-    await proxyWriter.write(rawClientData);
-    proxyWriter.releaseLock();
-
-    const proxyReader = proxySocket.readable.getReader();
-    const proxyFirstRead = await proxyReader.read();
-    return { socket: proxySocket, reader: proxyReader, firstChunk: proxyFirstRead.value };
-}
-
 /* ---------- HANDLER XHTTP (STREAM-ONE) ---------- */
 
 async function vlessOverXHTTPHandler(request, activeProxyIP) {
@@ -590,34 +548,37 @@ async function vlessOverXHTTPHandler(request, activeProxyIP) {
             const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
             const rawClientData = firstChunk.slice(rawDataIndex);
 
-            const { socket: tcpSocket, reader: tcpReader, firstChunk: firstRes } = await connectWithFallback(
-                addressRemote,
-                portRemote,
-                rawClientData,
-                activeProxyIP
-            );
-
-            const tcpWriter = tcpSocket.writable.getWriter();
-            const uploadTask = (async () => {
-                try {
-                    while (true) {
-                        const { value, done } = await reader.read();
-                        if (done) break;
-                        await tcpWriter.write(value);
-                    }
-                } finally {
-                    tcpWriter.releaseLock();
-                }
-            })();
-
-            if (firstRes) {
-                await writer.write(new Uint8Array([...vlessResponseHeader, ...firstRes]));
+            let tcpSocket;
+            try {
+                tcpSocket = connect({ hostname: addressRemote, port: portRemote });
+                await tcpSocket.opened;
+            } catch {
+                tcpSocket = connect({ hostname: activeProxyIP, port: portRemote });
             }
 
+            const tcpWriter = tcpSocket.writable.getWriter();
+            await tcpWriter.write(rawClientData);
+
+            const uploadTask = (async () => {
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    await tcpWriter.write(value);
+                }
+                tcpWriter.releaseLock();
+            })();
+
+            const tcpReader = tcpSocket.readable.getReader();
+            let headerSent = false;
             while (true) {
                 const { value, done } = await tcpReader.read();
                 if (done) break;
-                await writer.write(value);
+                if (!headerSent) {
+                    await writer.write(new Uint8Array([...vlessResponseHeader, ...value]));
+                    headerSent = true;
+                } else {
+                    await writer.write(value);
+                }
             }
             await uploadTask;
         } catch (e) {
@@ -630,7 +591,7 @@ async function vlessOverXHTTPHandler(request, activeProxyIP) {
     return new Response(readable, {
         status: 200,
         headers: {
-            'Content-Type': 'application/grpc', // Memaksa Cloudflare streaming tanpa buffering
+            'Content-Type': 'application/octet-stream',
             'Cache-Control': 'no-store',
         },
     });
@@ -647,6 +608,7 @@ async function vlessOverGRPCHandler(request, activeProxyIP) {
         try {
             let buffer = new Uint8Array(0);
             let tcpWriter = null;
+            let vlessResponseHeader = null;
 
             while (true) {
                 const { value, done } = await reader.read();
@@ -661,7 +623,7 @@ async function vlessOverGRPCHandler(request, activeProxyIP) {
                     const frameLen = new DataView(buffer.buffer, buffer.byteOffset + 1, 4).getUint32(0);
                     if (buffer.length < 5 + frameLen) break;
 
-                    const payload = buffer.slice(5, 5 + frameLen);
+                    let payload = buffer.slice(5, 5 + frameLen);
                     buffer = buffer.slice(5 + frameLen);
 
                     let offset = 1;
@@ -672,31 +634,31 @@ async function vlessOverGRPCHandler(request, activeProxyIP) {
                         const { hasError, message, portRemote = 443, addressRemote = '', rawDataIndex, vlessVersion = new Uint8Array() } = processVlessHeader(vlessData.buffer);
                         if (hasError) throw new Error(message);
 
-                        const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
+                        vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
                         const rawClientData = vlessData.slice(rawDataIndex);
 
-                        const { socket: tcpSocket, reader: tcpReader, firstChunk: firstRes } = await connectWithFallback(
-                            addressRemote,
-                            portRemote,
-                            rawClientData,
-                            activeProxyIP
-                        );
+                        let tcpSocket;
+                        try {
+                            tcpSocket = connect({ hostname: addressRemote, port: portRemote });
+                            await tcpSocket.opened;
+                        } catch {
+                            tcpSocket = connect({ hostname: activeProxyIP, port: portRemote });
+                        }
 
                         tcpWriter = tcpSocket.writable.getWriter();
+                        await tcpWriter.write(rawClientData);
 
                         (async () => {
-                            try {
-                                if (firstRes) {
-                                    await writer.write(encodeGrpcFrame(new Uint8Array([...vlessResponseHeader, ...firstRes])));
-                                }
-                                while (true) {
-                                    const { value: resVal, done: resDone } = await tcpReader.read();
-                                    if (resDone) break;
-                                    await writer.write(encodeGrpcFrame(resVal));
-                                }
-                            } finally {
-                                writer.close().catch(() => {});
+                            const tcpReader = tcpSocket.readable.getReader();
+                            let sentHeader = false;
+                            while (true) {
+                                const { value: resVal, done: resDone } = await tcpReader.read();
+                                if (resDone) break;
+                                const dataToSend = sentHeader ? resVal : new Uint8Array([...vlessResponseHeader, ...resVal]);
+                                sentHeader = true;
+                                await writer.write(encodeGrpcFrame(dataToSend));
                             }
+                            writer.close().catch(() => {});
                         })();
                     } else {
                         await tcpWriter.write(vlessData);
@@ -716,6 +678,25 @@ async function vlessOverGRPCHandler(request, activeProxyIP) {
             'grpc-status': '0',
         },
     });
+}
+
+function encodeGrpcFrame(data) {
+    const varint = [];
+    let len = data.length;
+    while (len > 0x7f) {
+        varint.push((len & 0x7f) | 0x80);
+        len >>>= 7;
+    }
+    varint.push(len);
+
+    const protoHeader = new Uint8Array([0x0a, ...varint]);
+    const totalLen = protoHeader.length + data.length;
+    const frame = new Uint8Array(5 + totalLen);
+    frame[0] = 0;
+    new DataView(frame.buffer).setUint32(1, totalLen);
+    frame.set(protoHeader, 5);
+    frame.set(data, 5 + protoHeader.length);
+    return frame;
 }
 
 /* ---------- HANDLER WEBSOCKET & HTTPUPGRADE ---------- */
@@ -762,9 +743,6 @@ async function vlessOverWSHandler(request, activeProxyIP) {
 				return;
 			}
 
-			// Pastikan chunk bertipe ArrayBuffer
-			const buffer = chunk instanceof ArrayBuffer ? chunk : chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
-
 			const {
 				hasError,
 				message,
@@ -773,7 +751,7 @@ async function vlessOverWSHandler(request, activeProxyIP) {
 				rawDataIndex,
 				vlessVersion = new Uint8Array(),
 				isUDP,
-			} = processVlessHeader(buffer);
+			} = processVlessHeader(chunk);
 			address = addressRemote;
 			portWithRandomLog = `${portRemote}--${Math.random()} ${isUDP ? 'udp ' : 'tcp '}`;
 			if (hasError) {
@@ -787,7 +765,7 @@ async function vlessOverWSHandler(request, activeProxyIP) {
 				}
 			}
 			const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
-			const rawClientData = buffer.slice(rawDataIndex);
+			const rawClientData = chunk.slice(rawDataIndex);
 
 			if (isDns) {
 				const { write } = await handleUDPOutBound(webSocket, vlessResponseHeader, log);
@@ -795,7 +773,7 @@ async function vlessOverWSHandler(request, activeProxyIP) {
 				udpStreamWrite(rawClientData);
 				return;
 			}
-			await handleTCPOutBound(remoteSocketWapper, addressRemote, portRemote, rawClientData, webSocket, vlessResponseHeader, log, activeProxyIP);
+			handleTCPOutBound(remoteSocketWapper, addressRemote, portRemote, rawClientData, webSocket, vlessResponseHeader, log, activeProxyIP);
 		},
 		close() {
 			log(`readableWebSocketStream is close`);
@@ -805,7 +783,6 @@ async function vlessOverWSHandler(request, activeProxyIP) {
 		},
 	})).catch((err) => {
 		log('readableWebSocketStream pipeTo error', err);
-		safeCloseWebSocket(webSocket);
 	});
 
 	return new Response(null, {
@@ -829,26 +806,18 @@ async function handleTCPOutBound(remoteSocket, addressRemote, portRemote, rawCli
 	}
 
 	async function retry() {
-		try {
-			const tcpSocket = await connectAndWrite(activeProxyIP || proxyIP || addressRemote, portRemote);
-			tcpSocket.closed.catch(error => {
-				console.log('retry tcpSocket closed error', error);
-			}).finally(() => {
-				safeCloseWebSocket(webSocket);
-			});
-			await remoteSocketToWS(tcpSocket, webSocket, vlessResponseHeader, null, log);
-		} catch (err) {
+		const tcpSocket = await connectAndWrite(activeProxyIP || proxyIP || addressRemote, portRemote);
+		tcpSocket.closed.catch(error => {
+			console.log('retry tcpSocket closed error', error);
+		}).finally(() => {
 			safeCloseWebSocket(webSocket);
-		}
+		});
+		remoteSocketToWS(tcpSocket, webSocket, vlessResponseHeader, null, log);
 	}
 
-	try {
-		const tcpSocket = await connectAndWrite(addressRemote, portRemote);
-		await remoteSocketToWS(tcpSocket, webSocket, vlessResponseHeader, retry, log);
-	} catch (err) {
-		log(`direct connect failed, retrying with proxyIP: ${activeProxyIP}`);
-		await retry();
-	}
+	const tcpSocket = await connectAndWrite(addressRemote, portRemote);
+
+	remoteSocketToWS(tcpSocket, webSocket, vlessResponseHeader, retry, log);
 }
 
 function makeReadableWebSocketStream(webSocketServer, earlyDataHeader, log) {
