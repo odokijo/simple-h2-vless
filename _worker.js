@@ -78,24 +78,24 @@ export default {
             }
 
             // 2. Tangani Koneksi VLESS (WS, HTTPUpgrade, XHTTP, gRPC)
-const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
+            const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
 
-if (matchedProxy) {
-    // A. Mode WebSocket & HTTPUpgrade (keduanya memakai header Upgrade: websocket)
-    if (upgradeHeader.toLowerCase() === 'websocket') {
-        return await vlessOverWSHandler(request, matchedProxy);
-    }
+            if (matchedProxy) {
+                // A. Mode WebSocket & HTTPUpgrade (keduanya memakai header Upgrade: websocket)
+                if (upgradeHeader.toLowerCase() === 'websocket') {
+                    return await vlessOverWSHandler(request, matchedProxy);
+                }
 
-    // B. Mode gRPC (menggunakan HTTP/2 POST dengan Content-Type application/grpc)
-    if (request.method === 'POST' && contentType.startsWith('application/grpc')) {
-        return await vlessOverGRPCHandler(request, matchedProxy);
-    }
+                // B. Mode gRPC (menggunakan HTTP/2 POST dengan Content-Type application/grpc)
+                if (request.method === 'POST' && contentType.startsWith('application/grpc')) {
+                    return await vlessOverGRPCHandler(request, matchedProxy);
+                }
 
-    // C. Mode XHTTP / SplitHTTP (POST stream-one atau GET+POST)
-    if (request.method === 'POST') {
-        return await vlessOverXHTTPHandler(request, matchedProxy);
-    }
-}
+                // C. Mode XHTTP / SplitHTTP (POST stream-one atau GET+POST)
+                if (request.method === 'POST') {
+                    return await vlessOverXHTTPHandler(request, matchedProxy);
+                }
+            }
 
             // 3. Tangani Payload Ping / Keep-Alive
             if (matchedProxy && !userAgent.includes('mozilla')) {
@@ -179,7 +179,6 @@ function convertVlessToClashYaml(vlessUrl) {
       host: ${host}
       mode: stream-one`;
     } else {
-        // Default: WebSocket (ws)
         networkOpts = `    network: ws
     ws-opts:
       path: ${path}
@@ -199,7 +198,6 @@ function convertVlessToClashYaml(vlessUrl) {
     servername: ${sni}
 ${networkOpts}`;
 }
-
 
 /* ---------- MAIN WORKER ---------- */
 
@@ -245,6 +243,7 @@ async function getAllConfigVless(hostName) {
             const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=stream-one#${isp} (${countryCode}) [XHTTP]`;
             const vlessGrpc = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=grpc&serviceName=${path.replace('/', '')}&mode=gun#${isp} (${countryCode}) [gRPC]`;
             const vlessTls = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
+
             const vlessNtls = `vless://legend@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode})`;
 
             const vlessTlsFixed = vlessTls.replace(/ /g, '+');
@@ -253,19 +252,19 @@ async function getAllConfigVless(hostName) {
             const vlessXhttpFixed = vlessXhttp.replace(/ /g, '+');
             const vlessGrpcFixed = vlessGrpc.replace(/ /g, '+');
 
-            const allVlessLinks = `--- [1] WS TLS ---
+            const allVlessLinks = `--- WS TLS ---
 ${vlessTlsFixed}
 
---- [2] WS NTLS ---
+--- WS NTLS ---
 ${vlessNtlsFixed}
 
---- [3] HTTPUPGRADE ---
+--- HTTPUPGRADE ---
 ${vlessHttpUpgradeFixed}
 
---- [4] XHTTP ---
+--- XHTTP ---
 ${vlessXhttpFixed}
 
---- [5] GRPC ---
+--- GRPC ---
 ${vlessGrpcFixed}`;
 
             const payloadText = `GET ${path} HTTP/1.1[crlf]Host: ${hostName}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
@@ -280,10 +279,6 @@ ${clashWs.replace('proxies:\n', '')}
 ${clashHu.replace('proxies:\n', '')}
 ${clashGrpc.replace('proxies:\n', '')}
 ${clashXhttp.replace('proxies:\n', '')}`;
-                       
-
-            const payloadText = `GET ${path} HTTP/1.1[crlf]Host: ${hostName}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
-            const clashYaml = convertVlessToClashYaml(vlessTlsFixed);
 
             return `PATH: ${path}
 COUNTRY: ${country}
@@ -309,7 +304,6 @@ CLASH YAML:
 </div>
 =====================================
 `;
-
         }));
 
         const allConfigs = configBlocks.join('');
@@ -423,7 +417,6 @@ CLASH YAML:
             font-size: 12px;
             word-break: break-all;
         }
-    
     </style>
 </head>
 <body>
@@ -440,7 +433,7 @@ grpc httpUpgrade
 ${allConfigs}
     </pre>
 
-        <div class="footer-section">
+    <div class="footer-section">
         <button class="button" onclick="checkAllStatus()">Check All Status</button>
         <div style="color: #FFFF00; font-size: 12px; margin-top: 8px; margin-bottom: 4px;">membutuhkan 5 sampai 10 menit untuk cek semua proxy.</div>
         <textarea id="all-status-output" class="footer-textarea status-area" readonly placeholder="Klik tombol 'Check All Status' untuk mengecek semua proxy..."></textarea>
@@ -450,16 +443,15 @@ ${allConfigs}
     
 <br><p>
 <div style="margin-top: 10px; margin-bottom: 10px;">
-    <a href="https://t.me/+TFI-sffTaTo0Mjll" target="_blank" style="color: #00ff88; font-weight: bold; text-decoration: underline;">
+    <a href="https://t.me" target="_blank" style="color: #00ff88; font-weight: bold; text-decoration: underline;">
         Kunjungi Chanel Telegram Kami
     </a>
 </div></p></br>
 
 <br><p>
 <div style="margin-top: 10px; margin-bottom: 10px;">
-    <a href="https://singbox.netq.me/" target="_blank" style="color: #00ff88; font-weight: bold; text-decoration: underline;">convert to singbox bfr/bfm, singbox nekoclash, proxy-openclash, openclash config</a>
+    <a href="https://netq.me" target="_blank" style="color: #00ff88; font-weight: bold; text-decoration: underline;">convert to singbox bfr/bfm, singbox nekoclash, proxy-openclash, openclash config</a>
 </div></p></br>
-
 
     <script>
         const proxyListClient = ${proxyJsonSafe};
@@ -536,9 +528,10 @@ ${allConfigs}
     } catch (error) {
         return "An error occurred while generating the VLESS configurations.";
     }
-} 
+}
 
 /* ---------- HANDLER XHTTP (STREAM-ONE) ---------- */
+
 async function vlessOverXHTTPHandler(request, activeProxyIP) {
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
@@ -566,7 +559,6 @@ async function vlessOverXHTTPHandler(request, activeProxyIP) {
             const tcpWriter = tcpSocket.writable.getWriter();
             await tcpWriter.write(rawClientData);
 
-            // Pipe Client -> Remote
             const uploadTask = (async () => {
                 while (true) {
                     const { value, done } = await reader.read();
@@ -576,7 +568,6 @@ async function vlessOverXHTTPHandler(request, activeProxyIP) {
                 tcpWriter.releaseLock();
             })();
 
-            // Pipe Remote -> Client
             const tcpReader = tcpSocket.readable.getReader();
             let headerSent = false;
             while (true) {
@@ -607,6 +598,7 @@ async function vlessOverXHTTPHandler(request, activeProxyIP) {
 }
 
 /* ---------- HANDLER gRPC ---------- */
+
 async function vlessOverGRPCHandler(request, activeProxyIP) {
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
@@ -622,13 +614,11 @@ async function vlessOverGRPCHandler(request, activeProxyIP) {
                 const { value, done } = await reader.read();
                 if (done) break;
 
-                // Gabungkan chunk yang masuk
                 const merged = new Uint8Array(buffer.length + value.length);
                 merged.set(buffer);
                 merged.set(value, buffer.length);
                 buffer = merged;
 
-                // Parse gRPC frame (5 byte header + length) + Protobuf tag (0x0a + varint)
                 while (buffer.length >= 5) {
                     const frameLen = new DataView(buffer.buffer, buffer.byteOffset + 1, 4).getUint32(0);
                     if (buffer.length < 5 + frameLen) break;
@@ -636,7 +626,6 @@ async function vlessOverGRPCHandler(request, activeProxyIP) {
                     let payload = buffer.slice(5, 5 + frameLen);
                     buffer = buffer.slice(5 + frameLen);
 
-                    // Lewati Protobuf field header (0x0a + varint length)
                     let offset = 1;
                     while (offset < payload.length && (payload[offset] & 0x80) !== 0) offset++;
                     const vlessData = payload.slice(offset + 1);
@@ -659,7 +648,6 @@ async function vlessOverGRPCHandler(request, activeProxyIP) {
                         tcpWriter = tcpSocket.writable.getWriter();
                         await tcpWriter.write(rawClientData);
 
-                        // Baca balasan dari server dan bungkus ulang ke format frame gRPC
                         (async () => {
                             const tcpReader = tcpSocket.readable.getReader();
                             let sentHeader = false;
@@ -692,7 +680,6 @@ async function vlessOverGRPCHandler(request, activeProxyIP) {
     });
 }
 
-// Helper pembungkus frame gRPC + Protobuf
 function encodeGrpcFrame(data) {
     const varint = [];
     let len = data.length;
@@ -705,17 +692,18 @@ function encodeGrpcFrame(data) {
     const protoHeader = new Uint8Array([0x0a, ...varint]);
     const totalLen = protoHeader.length + data.length;
     const frame = new Uint8Array(5 + totalLen);
-    frame[0] = 0; // Uncompressed
+    frame[0] = 0;
     new DataView(frame.buffer).setUint32(1, totalLen);
     frame.set(protoHeader, 5);
     frame.set(data, 5 + protoHeader.length);
     return frame;
 }
 
+/* ---------- HANDLER WEBSOCKET & HTTPUPGRADE ---------- */
+
 async function vlessOverWSHandler(request, activeProxyIP) {
 	const webSocketPair = new WebSocketPair();
 	const [client, webSocket] = Object.values(webSocketPair);
-    // ... sisa isi fungsi tetap sama ...
 
 	webSocket.accept();
 
