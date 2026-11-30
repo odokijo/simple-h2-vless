@@ -76,23 +76,43 @@ export default {
                 }
             }
 
-            // 2. Tangani Koneksi VLESS (WS, XHTTP, gRPC)
+                        // 1. Resolve Proxy IP berdasarkan Path
+            let matchedEntry = null;
+            for (const entry of listProxy) {
+                if (url.pathname === entry.path || url.pathname.startsWith(entry.path + '/')) {
+                    matchedEntry = entry;
+                    proxyIP = entry.proxy;
+                    break;
+                }
+            }
+            const matchedProxy = matchedEntry ? matchedEntry.proxy : null;
+
+            // 2. Tangani Koneksi VLESS (WS, XHTTP packet-up, gRPC)
             const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
 
-            if (matchedProxy) {
+            if (matchedEntry) {
+                const subPath = url.pathname.slice(matchedEntry.path.length); // contoh: /<sessionId> atau /<sessionId>/<seq>
+                const segments = subPath.split('/').filter(Boolean);
+
                 // A. Mode WebSocket
                 if (upgradeHeader.toLowerCase() === 'websocket') {
                     return await vlessOverWSHandler(request, matchedProxy);
                 }
 
-                // B. Mode gRPC (HTTP/2 POST dengan Content-Type application/grpc)
+                // B. Mode gRPC
                 if (request.method === 'POST' && contentType.startsWith('application/grpc')) {
                     return await vlessOverGRPCHandler(request, matchedProxy);
                 }
 
-                // C. Mode XHTTP / SplitHTTP (POST stream-one)
-                if (request.method === 'POST') {
-                    return await vlessOverXHTTPHandler(request, matchedProxy);
+                // C. Mode XHTTP packet-up (GET /path/sessionId untuk download, POST /path/sessionId/seq untuk upload)
+                if (segments.length >= 1 && segments[0] !== 'Tun') {
+                    if (request.method === 'GET') {
+                        return await vlessXhttpDownloadHandler(segments[0], matchedProxy);
+                    }
+                    if (request.method === 'POST') {
+                        const seq = segments.length >= 2 ? parseInt(segments[1], 10) : 0;
+                        return await vlessXhttpUploadHandler(request, segments[0], seq, matchedProxy);
+                    }
                 }
             }
 
@@ -106,6 +126,7 @@ export default {
                     },
                 });
             }
+
 
             // 4. Tangani Akses Browser -> tampilkan Web UI Config + Payload + Clash YAML
             if (url.pathname === '/' || userAgent.includes('mozilla')) {
@@ -163,12 +184,12 @@ function convertVlessToClashYaml(vlessUrl) {
         networkOpts = `    network: grpc
     grpc-opts:
       grpc-service-name: ${serviceName}`;
-    } else if (type === 'xhttp') {
+        } else if (type === 'xhttp') {
         networkOpts = `    network: xhttp
     xhttp-opts:
       path: ${path}
       host: ${host}
-      mode: stream-one`;
+      mode: packet-up`;
     } else {
         networkOpts = `    network: ws
     ws-opts:
@@ -228,7 +249,7 @@ async function getAllConfigVless(hostName) {
             } catch (e) {}
 
             const pathFixed = encodeURIComponent(path);
-            const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=stream-one#${isp} (${countryCode}) [XHTTP]`;
+                        const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=packet-up#${isp} (${countryCode}) [XHTTP]`;
             const vlessGrpc = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=grpc&serviceName=${path.replace('/', '')}&mode=gun#${isp} (${countryCode}) [gRPC]`;
             const vlessTls = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
             const vlessNtls = `vless://legend@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode})`;
@@ -453,101 +474,172 @@ function createDnsStreamHandler(vlessResponseHeader, onDnsResponse) {
     return transformStream.writable.getWriter();
 }
 
-/* ---------- HANDLER XHTTP (STREAM-ONE + RETRY + DNS) ---------- */
+/* ---------- HANDLER XHTTP (MODE PACKET-UP + RETRY + DNS) ---------- */
 
-async function vlessOverXHTTPHandler(request, activeProxyIP) {
+const xhttpSessions = new Map();
+
+function getOrCreateXhttpSession(sessionId, activeProxyIP) {
+    if (xhttpSessions.has(sessionId)) {
+        return xhttpSessions.get(sessionId);
+    }
+
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
-    const reader = request.body.getReader();
 
-    (async () => {
-        try {
-            const { value: firstChunk, done } = await reader.read();
-            if (done || !firstChunk) {
-                await writer.close();
-                return;
-            }
+    const session = {
+        id: sessionId,
+        activeProxyIP,
+        readable,
+        writer,
+        pendingPackets: new Map(),
+        nextSeq: 0,
+        initialized: false,
+        tcpWriter: null,
+        dnsWriter: null,
+        headerSent: false,
+        closed: false,
+        cleanupTimer: null,
+    };
 
-            const { hasError, message, portRemote = 443, addressRemote = '', rawDataIndex, vlessVersion = new Uint8Array(), isUDP } = processVlessHeader(firstChunk.buffer);
+    const resetTimeout = () => {
+        if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+        session.cleanupTimer = setTimeout(() => {
+            closeXhttpSession(sessionId);
+        }, 60000);
+    };
+
+    session.resetTimeout = resetTimeout;
+    resetTimeout();
+    xhttpSessions.set(sessionId, session);
+    return session;
+}
+
+function closeXhttpSession(sessionId) {
+    const session = xhttpSessions.get(sessionId);
+    if (!session || session.closed) return;
+    session.closed = true;
+    if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+    session.writer.close().catch(() => {});
+    if (session.tcpWriter) session.tcpWriter.close().catch(() => {});
+    if (session.dnsWriter) session.dnsWriter.close().catch(() => {});
+    xhttpSessions.delete(sessionId);
+}
+
+async function vlessXhttpDownloadHandler(sessionId, activeProxyIP) {
+    const session = getOrCreateXhttpSession(sessionId, activeProxyIP);
+    session.resetTimeout();
+
+    return new Response(session.readable, {
+        status: 200,
+        headers: {
+            'Content-Type': 'application/octet-stream',
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+            'X-Accel-Buffering': 'no',
+        },
+    });
+}
+
+async function vlessXhttpUploadHandler(request, sessionId, seq, activeProxyIP) {
+    const session = getOrCreateXhttpSession(sessionId, activeProxyIP);
+    session.resetTimeout();
+
+    const bodyBuf = await request.arrayBuffer();
+    if (bodyBuf.byteLength > 0) {
+        session.pendingPackets.set(seq, new Uint8Array(bodyBuf));
+    }
+
+    // Proses paket sesuai urutan seq (0, 1, 2, ...)
+    while (session.pendingPackets.has(session.nextSeq)) {
+        const chunk = session.pendingPackets.get(session.nextSeq);
+        session.pendingPackets.delete(session.nextSeq);
+        session.nextSeq++;
+
+        await processXhttpChunk(session, chunk);
+    }
+
+    return new Response(null, {
+        status: 200,
+        headers: { 'Cache-Control': 'no-store' },
+    });
+}
+
+async function processXhttpChunk(session, chunk) {
+    try {
+        if (!session.initialized) {
+            session.initialized = true;
+            const {
+                hasError,
+                message,
+                portRemote = 443,
+                addressRemote = '',
+                rawDataIndex,
+                vlessVersion = new Uint8Array(),
+                isUDP,
+            } = processVlessHeader(chunk.buffer);
+
             if (hasError) throw new Error(message);
 
             const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
-            const rawClientData = firstChunk.slice(rawDataIndex);
+            const rawClientData = chunk.slice(rawDataIndex);
 
+            // Jika UDP DNS (Port 53)
             if (isUDP) {
                 if (portRemote !== 53) throw new Error('UDP only supported for DNS port 53');
-                const dnsWriter = createDnsStreamHandler(vlessResponseHeader, async (packet) => {
-                    await writer.write(packet);
+                session.dnsWriter = createDnsStreamHandler(vlessResponseHeader, async (packet) => {
+                    if (!session.closed) await session.writer.write(packet);
                 });
-                await dnsWriter.write(rawClientData);
-                while (true) {
-                    const { value, done } = await reader.read();
-                    if (done) break;
-                    await dnsWriter.write(value);
-                }
-                await dnsWriter.close();
-                await writer.close();
+                await session.dnsWriter.write(rawClientData);
                 return;
             }
 
-            let headerSent = false;
-            let activeWriter = null;
-
-            const connectAndPipe = async (targetHost) => {
+            // Jika TCP dengan Fallback Proxy IP
+            const startTcp = async (targetHost) => {
                 let gotData = false;
                 const sock = connect({ hostname: targetHost, port: portRemote });
-                activeWriter = sock.writable.getWriter();
-                await activeWriter.write(rawClientData);
-
-                (async () => {
-                    try {
-                        while (true) {
-                            const { value, done } = await reader.read();
-                            if (done) break;
-                            if (activeWriter) await activeWriter.write(value);
-                        }
-                    } catch (e) {}
-                })();
+                session.tcpWriter = sock.writable.getWriter();
+                await session.tcpWriter.write(rawClientData);
 
                 const sockReader = sock.readable.getReader();
                 while (true) {
                     const { value, done } = await sockReader.read();
                     if (done) break;
                     gotData = true;
-                    if (!headerSent) {
-                        await writer.write(new Uint8Array([...vlessResponseHeader, ...value]));
-                        headerSent = true;
-                    } else {
-                        await writer.write(value);
+                    if (!session.closed) {
+                        if (!session.headerSent) {
+                            await session.writer.write(new Uint8Array([...vlessResponseHeader, ...value]));
+                            session.headerSent = true;
+                        } else {
+                            await session.writer.write(value);
+                        }
                     }
                 }
                 return gotData;
             };
 
-            let success = false;
-            try {
-                success = await connectAndPipe(addressRemote);
-            } catch (e) {}
-
-            if (!success && activeProxyIP) {
+            (async () => {
+                let ok = false;
                 try {
-                    await connectAndPipe(activeProxyIP);
+                    ok = await startTcp(addressRemote);
                 } catch (e) {}
-            }
-        } catch (e) {
-            console.error('XHTTP Error:', e);
-        } finally {
-            writer.close().catch(() => {});
-        }
-    })();
 
-    return new Response(readable, {
-        status: 200,
-        headers: {
-            'Content-Type': 'application/octet-stream',
-            'Cache-Control': 'no-store',
-        },
-    });
+                if (!ok && session.activeProxyIP) {
+                    try {
+                        await startTcp(session.activeProxyIP);
+                    } catch (e) {}
+                }
+                closeXhttpSession(session.id);
+            })();
+        } else {
+            if (session.dnsWriter) {
+                await session.dnsWriter.write(chunk);
+            } else if (session.tcpWriter) {
+                await session.tcpWriter.write(chunk);
+            }
+        }
+    } catch (e) {
+        console.error('XHTTP packet-up error:', e);
+        closeXhttpSession(session.id);
+    }
 }
 
 /* ---------- HANDLER gRPC (+ RETRY + DNS) ---------- */
