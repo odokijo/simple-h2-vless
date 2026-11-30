@@ -33,9 +33,8 @@ const listProxy = [
     { path: '/au3', proxy: '192.9.190.80' },
 ];
 
-/* ---------- HELPERS (anti 1101 + Payload Support) ---------- */
-
 let proxyIP;
+
 export default {
     async fetch(request, ctx) {
         try {
@@ -70,28 +69,28 @@ export default {
             // 1. Resolve Proxy IP berdasarkan Path
             let matchedProxy = null;
             for (const entry of listProxy) {
-                if (url.pathname.startsWith(entry.path)) {
+                if (url.pathname === entry.path || url.pathname.startsWith(entry.path + '/')) {
                     matchedProxy = entry.proxy;
                     proxyIP = entry.proxy;
                     break;
                 }
             }
 
-            // 2. Tangani Koneksi VLESS (WS, HTTPUpgrade, XHTTP, gRPC)
+            // 2. Tangani Koneksi VLESS (WS, XHTTP, gRPC)
             const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
 
             if (matchedProxy) {
-                // A. Mode WebSocket & HTTPUpgrade (keduanya memakai header Upgrade: websocket)
+                // A. Mode WebSocket
                 if (upgradeHeader.toLowerCase() === 'websocket') {
                     return await vlessOverWSHandler(request, matchedProxy);
                 }
 
-                // B. Mode gRPC (menggunakan HTTP/2 POST dengan Content-Type application/grpc)
+                // B. Mode gRPC (HTTP/2 POST dengan Content-Type application/grpc)
                 if (request.method === 'POST' && contentType.startsWith('application/grpc')) {
                     return await vlessOverGRPCHandler(request, matchedProxy);
                 }
 
-                // C. Mode XHTTP / SplitHTTP (POST stream-one atau GET+POST)
+                // C. Mode XHTTP / SplitHTTP (POST stream-one)
                 if (request.method === 'POST') {
                     return await vlessOverXHTTPHandler(request, matchedProxy);
                 }
@@ -117,7 +116,6 @@ export default {
                 });
             }
 
-            // Default fallback 200 OK untuk probe payload injector
             return new Response(null, {
                 status: 200,
                 headers: { 'Content-Length': '0', 'Connection': 'keep-alive' },
@@ -143,7 +141,7 @@ function stripSplitHttpPayload(chunk) {
     return chunk;
 }
 
-/* ---------- CONVERTER VLESS TO CLASH YAML (WS, HTTPUPGRADE, GRPC, XHTTP) ---------- */
+/* ---------- CONVERTER VLESS TO CLASH YAML (WS, GRPC, XHTTP) ---------- */
 
 function convertVlessToClashYaml(vlessUrl) {
     const url = new URL(vlessUrl);
@@ -165,13 +163,6 @@ function convertVlessToClashYaml(vlessUrl) {
         networkOpts = `    network: grpc
     grpc-opts:
       grpc-service-name: ${serviceName}`;
-    } else if (type === 'httpupgrade') {
-        networkOpts = `    network: ws
-    ws-opts:
-      path: ${path}
-      v2ray-http-upgrade: true
-      headers:
-        Host: ${host}`;
     } else if (type === 'xhttp') {
         networkOpts = `    network: xhttp
     xhttp-opts:
@@ -199,7 +190,7 @@ function convertVlessToClashYaml(vlessUrl) {
 ${networkOpts}`;
 }
 
-/* ---------- MAIN WORKER ---------- */
+/* ---------- MAIN WORKER UI ---------- */
 
 async function getAllConfigVless(hostName) {
     try {
@@ -234,21 +225,16 @@ async function getAllConfigVless(hostName) {
                         isp = data.connection?.isp || data.isp || isp;
                     }
                 }
-            } catch (e) {
-                // Otomatis pakai fallback countryMap jika API limit
-            }
+            } catch (e) {}
 
             const pathFixed = encodeURIComponent(path);
-            const vlessHttpUpgrade = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=httpupgrade&host=${hostName}&path=${pathFixed}#${isp} (${countryCode}) [HTTPUpgrade]`;
             const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=stream-one#${isp} (${countryCode}) [XHTTP]`;
             const vlessGrpc = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=grpc&serviceName=${path.replace('/', '')}&mode=gun#${isp} (${countryCode}) [gRPC]`;
             const vlessTls = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
-
             const vlessNtls = `vless://legend@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode})`;
 
             const vlessTlsFixed = vlessTls.replace(/ /g, '+');
             const vlessNtlsFixed = vlessNtls.replace(/ /g, '+');
-            const vlessHttpUpgradeFixed = vlessHttpUpgrade.replace(/ /g, '+');
             const vlessXhttpFixed = vlessXhttp.replace(/ /g, '+');
             const vlessGrpcFixed = vlessGrpc.replace(/ /g, '+');
 
@@ -258,9 +244,6 @@ ${vlessTlsFixed}
 --- WS NTLS ---
 ${vlessNtlsFixed}
 
---- HTTPUPGRADE ---
-${vlessHttpUpgradeFixed}
-
 --- XHTTP ---
 ${vlessXhttpFixed}
 
@@ -268,15 +251,12 @@ ${vlessXhttpFixed}
 ${vlessGrpcFixed}`;
 
             const payloadText = `GET ${path} HTTP/1.1[crlf]Host: ${hostName}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
-
             const clashWs = convertVlessToClashYaml(vlessTlsFixed);
-            const clashHu = convertVlessToClashYaml(vlessHttpUpgradeFixed);
             const clashGrpc = convertVlessToClashYaml(vlessGrpcFixed);
             const clashXhttp = convertVlessToClashYaml(vlessXhttpFixed);
 
             const clashYaml = `proxies:
 ${clashWs.replace('proxies:\n', '')}
-${clashHu.replace('proxies:\n', '')}
 ${clashGrpc.replace('proxies:\n', '')}
 ${clashXhttp.replace('proxies:\n', '')}`;
 
@@ -287,7 +267,7 @@ ISP: ${isp}
 VLESS CONFIGS:
 <button class="button" onclick='toggleClash("vless-box-${index}")'>VLESS</button> <button class="button" onclick='checkProxyStatus("${proxy}", "status-${index}")'>Cek Status</button> <span id="status-${index}" class="status-badge"></span>
 <div id="vless-box-${index}" style="display:none; margin-top:8px;">
-<textarea id="vless-${index}" class="yaml-box" style="height: 280px; color: #00e5ff;" readonly>${allVlessLinks}</textarea>
+<textarea id="vless-${index}" class="yaml-box" style="height: 240px; color: #00e5ff;" readonly>${allVlessLinks}</textarea>
 <button class="button" onclick='copyFromId("vless-${index}")'>Copy All VLESS</button>
 </div>
 =====================================
@@ -309,126 +289,37 @@ CLASH YAML:
         const allConfigs = configBlocks.join('');
         const proxyJsonSafe = JSON.stringify(listProxy);
 
-        const htmlConfigs = `<!DOCTYPE html>
+        return `<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>VLESS CLOUDFLARE + PAYLOAD + CLASH</title>
     <style>
-        body {
-            font-family: Arial, sans-serif;
-            color: white;
-            background-color: black;
-        }
-        pre {
-            white-space: pre-wrap;
-            word-wrap: break-word;
-        }
-        .blue-box {
-            background-color: #0b2545;
-            color: #ffffff;
-            border: 1px solid #1d63b8;
-            border-radius: 5px;
-            padding: 10px;
-            margin-top: 4px;
-            margin-bottom: 4px;
-            font-family: monospace;
-            font-size: 12px;
-            word-break: break-all;
-            user-select: all;
-        }
-        .status-badge {
-            font-size: 11px;
-            font-weight: bold;
-            margin-left: 6px;
-        }
-        .button {
-            background-color: black;
-            color: white;
-            border: 2px solid white;
-            padding: 4px 10px;
-            font-size: 11px;
-            cursor: pointer;
-            margin-top: 4px;
-        }
-        .button:hover {
-            background-color: white;
-            color: black;
-        }
-        .yaml-box {
-            width: 100%;
-            max-width: 500px;
-            height: 230px;
-            background-color: #111;
-            color: #00ff88;
-            border: 1px solid white;
-            font-family: monospace;
-            font-size: 12px;
-            padding: 8px;
-            display: block;
-            margin-bottom: 6px;
-        }
-        .footer-section {
-            margin-top: 20px;
-            padding-top: 10px;
-            border-top: 2px solid white;
-        }
-        .footer-textarea {
-            width: 100%;
-            max-width: 500px;
-            background-color: #0b2545;
-            border: 1px solid #1d63b8;
-            border-radius: 5px;
-            font-family: monospace;
-            font-size: 12px;
-            padding: 10px;
-            display: block;
-            margin-top: 8px;
-            margin-bottom: 10px;
-            box-sizing: border-box;
-            resize: vertical;
-        }
-        .status-area {
-            height: 200px;
-            color: #ffffff;
-        }
-        .thanks-area {
-            height: 45px;
-            color: #ffa500;
-            font-weight: bold;
-            resize: none;
-        }
-        .copyright-area {
-            height: 40px;
-            color: #00ff88;
-            font-weight: bold;
-            resize: none;
-        }
-        .indigo-box {
-            background-color: #4B0082;
-            color: #000000;
-            border: 4px solid #00ff00;
-            border-radius: 5px;
-            padding: 10px;
-            margin-top: 4px;
-            margin-bottom: 4px;
-            font-family: monospace;
-            font-size: 12px;
-            word-break: break-all;
-        }
+        body { font-family: Arial, sans-serif; color: white; background-color: black; }
+        pre { white-space: pre-wrap; word-wrap: break-word; }
+        .blue-box { background-color: #0b2545; color: #ffffff; border: 1px solid #1d63b8; border-radius: 5px; padding: 10px; margin-top: 4px; margin-bottom: 4px; font-family: monospace; font-size: 12px; word-break: break-all; user-select: all; }
+        .status-badge { font-size: 11px; font-weight: bold; margin-left: 6px; }
+        .button { background-color: black; color: white; border: 2px solid white; padding: 4px 10px; font-size: 11px; cursor: pointer; margin-top: 4px; }
+        .button:hover { background-color: white; color: black; }
+        .yaml-box { width: 100%; max-width: 500px; height: 230px; background-color: #111; color: #00ff88; border: 1px solid white; font-family: monospace; font-size: 12px; padding: 8px; display: block; margin-bottom: 6px; }
+        .footer-section { margin-top: 20px; padding-top: 10px; border-top: 2px solid white; }
+        .footer-textarea { width: 100%; max-width: 500px; background-color: #0b2545; border: 1px solid #1d63b8; border-radius: 5px; font-family: monospace; font-size: 12px; padding: 10px; display: block; margin-top: 8px; margin-bottom: 10px; box-sizing: border-box; resize: vertical; }
+        .status-area { height: 200px; color: #ffffff; }
+        .thanks-area { height: 45px; color: #ffa500; font-weight: bold; resize: none; }
+        .copyright-area { height: 40px; color: #00ff88; font-weight: bold; resize: none; }
+        .indigo-box { background-color: #4B0082; color: #000000; border: 4px solid #00ff00; border-radius: 5px; padding: 10px; margin-top: 4px; margin-bottom: 4px; font-family: monospace; font-size: 12px; word-break: break-all; }
     </style>
 </head>
 <body>
     <pre>
 <div class="indigo-box" style="text-align: center;">
 =====================================
-<span style="color: #FF0000; font-size: 22px; font-weight: bold;">ALL VLESS, PAYLOAD &    CLASH YAML.</span>
+<span style="color: #FF0000; font-size: 22px; font-weight: bold;">ALL VLESS, PAYLOAD & CLASH YAML.</span>
 =====================================
 </div>
 <div class="blue-box" style="text-align: center; font-weight: bold; font-size: 14px; color: #ffffff;">
-support= WS Xhttp 
-grpc httpUpgrade
+support = WS, XHTTP & gRPC
 </div>
 ${allConfigs}
     </pre>
@@ -502,35 +393,67 @@ ${allConfigs}
 
         function toggleClash(boxId) {
             const box = document.getElementById(boxId);
-            if (box.style.display === "none") {
-                box.style.display = "block";
-            } else {
-                box.style.display = "none";
-            }
+            box.style.display = (box.style.display === "none") ? "block" : "none";
         }
 
         function copyFromId(elementId) {
             const el = document.getElementById(elementId);
-            const text = el.value;
-            navigator.clipboard.writeText(text)
-                .then(function() {
-                    alert("Copied to clipboard!");
-                })
-                .catch(function(err) {
-                    console.error("Failed to copy to clipboard:", err);
-                });
+            navigator.clipboard.writeText(el.value)
+                .then(() => alert("Copied to clipboard!"))
+                .catch(err => console.error("Failed to copy:", err));
         }
     </script>
 </body>
 </html>`;
-
-        return htmlConfigs;
     } catch (error) {
         return "An error occurred while generating the VLESS configurations.";
     }
 }
 
-/* ---------- HANDLER XHTTP (STREAM-ONE) ---------- */
+/* ---------- SHARED DNS STREAM HANDLER (UNTUK XHTTP & GRPC) ---------- */
+
+function createDnsStreamHandler(vlessResponseHeader, onDnsResponse) {
+    let isHeaderSent = false;
+    const transformStream = new TransformStream({
+        transform(chunk, controller) {
+            for (let index = 0; index < chunk.byteLength;) {
+                if (index + 2 > chunk.byteLength) break;
+                const udpPacketLength = new DataView(chunk.buffer, chunk.byteOffset + index, 2).getUint16(0);
+                if (index + 2 + udpPacketLength > chunk.byteLength) break;
+                const udpData = chunk.slice(index + 2, index + 2 + udpPacketLength);
+                index += 2 + udpPacketLength;
+                controller.enqueue(udpData);
+            }
+        }
+    });
+
+    transformStream.readable.pipeTo(new WritableStream({
+        async write(dnsQuery) {
+            const resp = await fetch('https://1.1.1', {
+                method: 'POST',
+                headers: { 'content-type': 'application/dns-message' },
+                body: dnsQuery,
+            });
+            const dnsResult = await resp.arrayBuffer();
+            const udpSize = dnsResult.byteLength;
+            const sizeBuf = new Uint8Array([(udpSize >> 8) & 0xff, udpSize & 0xff]);
+            const resultBytes = new Uint8Array(dnsResult);
+
+            let packet;
+            if (!isHeaderSent) {
+                packet = new Uint8Array([...vlessResponseHeader, ...sizeBuf, ...resultBytes]);
+                isHeaderSent = true;
+            } else {
+                packet = new Uint8Array([...sizeBuf, ...resultBytes]);
+            }
+            await onDnsResponse(packet);
+        }
+    })).catch(() => {});
+
+    return transformStream.writable.getWriter();
+}
+
+/* ---------- HANDLER XHTTP (STREAM-ONE + RETRY + DNS) ---------- */
 
 async function vlessOverXHTTPHandler(request, activeProxyIP) {
     const { readable, writable } = new TransformStream();
@@ -540,47 +463,77 @@ async function vlessOverXHTTPHandler(request, activeProxyIP) {
     (async () => {
         try {
             const { value: firstChunk, done } = await reader.read();
-            if (done || !firstChunk) return;
+            if (done || !firstChunk) {
+                await writer.close();
+                return;
+            }
 
-            const { hasError, message, portRemote = 443, addressRemote = '', rawDataIndex, vlessVersion = new Uint8Array() } = processVlessHeader(firstChunk.buffer);
+            const { hasError, message, portRemote = 443, addressRemote = '', rawDataIndex, vlessVersion = new Uint8Array(), isUDP } = processVlessHeader(firstChunk.buffer);
             if (hasError) throw new Error(message);
 
             const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
             const rawClientData = firstChunk.slice(rawDataIndex);
 
-            let tcpSocket;
-            try {
-                tcpSocket = connect({ hostname: addressRemote, port: portRemote });
-                await tcpSocket.opened;
-            } catch {
-                tcpSocket = connect({ hostname: activeProxyIP, port: portRemote });
-            }
-
-            const tcpWriter = tcpSocket.writable.getWriter();
-            await tcpWriter.write(rawClientData);
-
-            const uploadTask = (async () => {
+            if (isUDP) {
+                if (portRemote !== 53) throw new Error('UDP only supported for DNS port 53');
+                const dnsWriter = createDnsStreamHandler(vlessResponseHeader, async (packet) => {
+                    await writer.write(packet);
+                });
+                await dnsWriter.write(rawClientData);
                 while (true) {
                     const { value, done } = await reader.read();
                     if (done) break;
-                    await tcpWriter.write(value);
+                    await dnsWriter.write(value);
                 }
-                tcpWriter.releaseLock();
-            })();
-
-            const tcpReader = tcpSocket.readable.getReader();
-            let headerSent = false;
-            while (true) {
-                const { value, done } = await tcpReader.read();
-                if (done) break;
-                if (!headerSent) {
-                    await writer.write(new Uint8Array([...vlessResponseHeader, ...value]));
-                    headerSent = true;
-                } else {
-                    await writer.write(value);
-                }
+                await dnsWriter.close();
+                await writer.close();
+                return;
             }
-            await uploadTask;
+
+            let headerSent = false;
+            let activeWriter = null;
+
+            const connectAndPipe = async (targetHost) => {
+                let gotData = false;
+                const sock = connect({ hostname: targetHost, port: portRemote });
+                activeWriter = sock.writable.getWriter();
+                await activeWriter.write(rawClientData);
+
+                (async () => {
+                    try {
+                        while (true) {
+                            const { value, done } = await reader.read();
+                            if (done) break;
+                            if (activeWriter) await activeWriter.write(value);
+                        }
+                    } catch (e) {}
+                })();
+
+                const sockReader = sock.readable.getReader();
+                while (true) {
+                    const { value, done } = await sockReader.read();
+                    if (done) break;
+                    gotData = true;
+                    if (!headerSent) {
+                        await writer.write(new Uint8Array([...vlessResponseHeader, ...value]));
+                        headerSent = true;
+                    } else {
+                        await writer.write(value);
+                    }
+                }
+                return gotData;
+            };
+
+            let success = false;
+            try {
+                success = await connectAndPipe(addressRemote);
+            } catch (e) {}
+
+            if (!success && activeProxyIP) {
+                try {
+                    await connectAndPipe(activeProxyIP);
+                } catch (e) {}
+            }
         } catch (e) {
             console.error('XHTTP Error:', e);
         } finally {
@@ -597,7 +550,7 @@ async function vlessOverXHTTPHandler(request, activeProxyIP) {
     });
 }
 
-/* ---------- HANDLER gRPC ---------- */
+/* ---------- HANDLER gRPC (+ RETRY + DNS) ---------- */
 
 async function vlessOverGRPCHandler(request, activeProxyIP) {
     const { readable, writable } = new TransformStream();
@@ -608,7 +561,8 @@ async function vlessOverGRPCHandler(request, activeProxyIP) {
         try {
             let buffer = new Uint8Array(0);
             let tcpWriter = null;
-            let vlessResponseHeader = null;
+            let dnsWriter = null;
+            let isInitialized = false;
 
             while (true) {
                 const { value, done } = await reader.read();
@@ -623,45 +577,67 @@ async function vlessOverGRPCHandler(request, activeProxyIP) {
                     const frameLen = new DataView(buffer.buffer, buffer.byteOffset + 1, 4).getUint32(0);
                     if (buffer.length < 5 + frameLen) break;
 
-                    let payload = buffer.slice(5, 5 + frameLen);
+                    const payload = buffer.slice(5, 5 + frameLen);
                     buffer = buffer.slice(5 + frameLen);
 
                     let offset = 1;
                     while (offset < payload.length && (payload[offset] & 0x80) !== 0) offset++;
                     const vlessData = payload.slice(offset + 1);
 
-                    if (!tcpWriter) {
-                        const { hasError, message, portRemote = 443, addressRemote = '', rawDataIndex, vlessVersion = new Uint8Array() } = processVlessHeader(vlessData.buffer);
+                    if (!isInitialized) {
+                        isInitialized = true;
+                        const { hasError, message, portRemote = 443, addressRemote = '', rawDataIndex, vlessVersion = new Uint8Array(), isUDP } = processVlessHeader(vlessData.buffer);
                         if (hasError) throw new Error(message);
 
-                        vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
+                        const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
                         const rawClientData = vlessData.slice(rawDataIndex);
 
-                        let tcpSocket;
-                        try {
-                            tcpSocket = connect({ hostname: addressRemote, port: portRemote });
-                            await tcpSocket.opened;
-                        } catch {
-                            tcpSocket = connect({ hostname: activeProxyIP, port: portRemote });
-                        }
-
-                        tcpWriter = tcpSocket.writable.getWriter();
-                        await tcpWriter.write(rawClientData);
-
-                        (async () => {
-                            const tcpReader = tcpSocket.readable.getReader();
+                        if (isUDP) {
+                            if (portRemote !== 53) throw new Error('UDP only supported for DNS port 53');
+                            dnsWriter = createDnsStreamHandler(vlessResponseHeader, async (packet) => {
+                                await writer.write(encodeGrpcFrame(packet));
+                            });
+                            await dnsWriter.write(rawClientData);
+                        } else {
                             let sentHeader = false;
-                            while (true) {
-                                const { value: resVal, done: resDone } = await tcpReader.read();
-                                if (resDone) break;
-                                const dataToSend = sentHeader ? resVal : new Uint8Array([...vlessResponseHeader, ...resVal]);
-                                sentHeader = true;
-                                await writer.write(encodeGrpcFrame(dataToSend));
-                            }
-                            writer.close().catch(() => {});
-                        })();
+                            const startTcp = async (targetHost) => {
+                                let gotData = false;
+                                const sock = connect({ hostname: targetHost, port: portRemote });
+                                tcpWriter = sock.writable.getWriter();
+                                await tcpWriter.write(rawClientData);
+
+                                const sockReader = sock.readable.getReader();
+                                while (true) {
+                                    const { value: resVal, done: resDone } = await sockReader.read();
+                                    if (resDone) break;
+                                    gotData = true;
+                                    const dataToSend = sentHeader ? resVal : new Uint8Array([...vlessResponseHeader, ...resVal]);
+                                    sentHeader = true;
+                                    await writer.write(encodeGrpcFrame(dataToSend));
+                                }
+                                return gotData;
+                            };
+
+                            (async () => {
+                                let ok = false;
+                                try {
+                                    ok = await startTcp(addressRemote);
+                                } catch (e) {}
+
+                                if (!ok && activeProxyIP) {
+                                    try {
+                                        await startTcp(activeProxyIP);
+                                    } catch (e) {}
+                                }
+                                writer.close().catch(() => {});
+                            })();
+                        }
                     } else {
-                        await tcpWriter.write(vlessData);
+                        if (dnsWriter) {
+                            await dnsWriter.write(vlessData);
+                        } else if (tcpWriter) {
+                            await tcpWriter.write(vlessData);
+                        }
                     }
                 }
             }
@@ -699,7 +675,7 @@ function encodeGrpcFrame(data) {
     return frame;
 }
 
-/* ---------- HANDLER WEBSOCKET & HTTPUPGRADE ---------- */
+/* ---------- HANDLER WEBSOCKET ---------- */
 
 async function vlessOverWSHandler(request, activeProxyIP) {
 	const webSocketPair = new WebSocketPair();
