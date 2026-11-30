@@ -66,15 +66,6 @@ export default {
                 }
             }
 
-            // 1. Resolve Proxy IP berdasarkan Path
-            let matchedProxy = null;
-            for (const entry of listProxy) {
-                if (url.pathname === entry.path || url.pathname.startsWith(entry.path + '/')) {
-                    matchedProxy = entry.proxy;
-                    proxyIP = entry.proxy;
-                    break;
-                }
-            }
 
                         // 1. Resolve Proxy IP berdasarkan Path
             let matchedEntry = null;
@@ -238,6 +229,7 @@ async function getAllConfigVless(hostName) {
 
             try {
                 const response = await fetch(`https://ipwho.is{proxy}`);
+
                 if (response.ok) {
                     const data = await response.json();
                     if (data.success) {
@@ -451,6 +443,7 @@ function createDnsStreamHandler(vlessResponseHeader, onDnsResponse) {
     transformStream.readable.pipeTo(new WritableStream({
         async write(dnsQuery) {
             const resp = await fetch('https://1.1.1', {
+
                 method: 'POST',
                 headers: { 'content-type': 'application/dns-message' },
                 body: dnsQuery,
@@ -1109,6 +1102,7 @@ async function handleUDPOutBound(webSocket, vlessResponseHeader, log) {
 	transformStream.readable.pipeTo(new WritableStream({
 		async write(chunk) {
 			const resp = await fetch('https://1.1.1', {
+
 				method: 'POST',
 				headers: {
 					'content-type': 'application/dns-message',
