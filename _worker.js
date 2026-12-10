@@ -174,7 +174,7 @@ function convertVlessToClashYaml(vlessUrl) {
     xhttp-opts:
       path: ${path}
       host: ${host}
-      mode: auto`;
+      mode: stream-one`;
     } else if (type === 'httpupgrade') {
         networkOpts = `    network: ws
     ws-opts:
@@ -244,8 +244,9 @@ async function getAllConfigVless(hostName) {
             } catch (e) {}
 
             const pathFixed = encodeURIComponent(path);
-            const vlessHttpUpgrade = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=httpupgrade&host=${hostName}&path=${pathFixed}#${isp} (${countryCode}) [HTTPUpgrade]`;
-            const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=auto#${isp} (${countryCode}) [XHTTP]`;
+                        const pathEd = encodeURIComponent(path + '?ed=2560');
+            const vlessHttpUpgrade = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathEd}#${isp} (${countryCode}) [WS-ED]`;
+                        const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=stream-one#${isp} (${countryCode}) [XHTTP]`;
             const vlessGrpc = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=grpc&serviceName=${path.replace('/', '')}&mode=gun#${isp} (${countryCode}) [gRPC]`;
             const vlessTls = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode}) [WS-TLS]`;
             const vlessNtls = `vless://legend@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode}) [WS-NTLS]`;
@@ -477,7 +478,7 @@ function createDnsStreamHandler(vlessResponseHeader, onDnsResponse) {
     return transformStream.writable.getWriter();
 }
 
-/* ---------- HANDLER XHTTP (STREAM-UP / AUTO MODE) ---------- */
+/* ---------- HANDLER XHTTP (FIXED STREAM-ONE / STREAM-UP) ---------- */
 
 async function vlessOverXhttpStreamHandler(request, activeProxyIP) {
     const { readable, writable } = new TransformStream();
@@ -485,6 +486,7 @@ async function vlessOverXhttpStreamHandler(request, activeProxyIP) {
     const reader = request.body.getReader();
 
     (async () => {
+        let tcpSocket = null;
         let tcpWriter = null;
         let dnsWriter = null;
         let isInitialized = false;
@@ -497,6 +499,7 @@ async function vlessOverXhttpStreamHandler(request, activeProxyIP) {
 
                 if (!isInitialized) {
                     isInitialized = true;
+                    const buffer = value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength);
                     const {
                         hasError,
                         message,
@@ -505,11 +508,11 @@ async function vlessOverXhttpStreamHandler(request, activeProxyIP) {
                         rawDataIndex,
                         vlessVersion = new Uint8Array(),
                         isUDP,
-                    } = processVlessHeader(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
+                    } = processVlessHeader(buffer);
 
                     if (hasError) throw new Error(message);
 
-                    const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
+                    const vlessResponseHeader = new Uint8Array([vlessVersion.at(0), 0]);
                     const rawClientData = value.slice(rawDataIndex);
 
                     if (isUDP) {
@@ -520,38 +523,45 @@ async function vlessOverXhttpStreamHandler(request, activeProxyIP) {
                         await dnsWriter.write(rawClientData);
                     } else {
                         let sentHeader = false;
-                        const startTcp = async (targetHost) => {
+                        const connectTarget = async (targetHost) => {
                             let gotData = false;
-                            const sock = connect({ hostname: targetHost, port: portRemote });
-                            tcpWriter = sock.writable.getWriter();
-                            await tcpWriter.write(rawClientData);
+                            tcpSocket = connect({ hostname: targetHost, port: portRemote });
+                            tcpWriter = tcpSocket.writable.getWriter();
+                            if (rawClientData.byteLength > 0) {
+                                await tcpWriter.write(rawClientData);
+                            }
 
-                            const sockReader = sock.readable.getReader();
+                            const sockReader = tcpSocket.readable.getReader();
                             while (true) {
                                 const { value: resVal, done: resDone } = await sockReader.read();
                                 if (resDone) break;
                                 gotData = true;
-                                const dataToSend = sentHeader
-                                    ? resVal
-                                    : new Uint8Array([...vlessResponseHeader, ...resVal]);
-                                sentHeader = true;
-                                await writer.write(dataToSend);
+                                if (!sentHeader) {
+                                    const combined = new Uint8Array(vlessResponseHeader.length + resVal.length);
+                                    combined.set(vlessResponseHeader, 0);
+                                    combined.set(resVal, vlessResponseHeader.length);
+                                    await writer.write(combined);
+                                    sentHeader = true;
+                                } else {
+                                    await writer.write(resVal);
+                                }
                             }
                             return gotData;
                         };
 
+                        // Jalankan pembacaan TCP di background agar loop reader.read() upload tidak terblokir
                         (async () => {
                             let ok = false;
                             try {
-                                ok = await startTcp(addressRemote);
+                                ok = await connectTarget(addressRemote);
                             } catch (e) {}
 
                             if (!ok && activeProxyIP) {
                                 try {
-                                    await startTcp(activeProxyIP);
+                                    await connectTarget(activeProxyIP);
                                 } catch (e) {}
                             }
-                            writer.close().catch(() => {});
+                            try { await writer.close(); } catch (e) {}
                         })();
                     }
                 } else {
@@ -563,8 +573,7 @@ async function vlessOverXhttpStreamHandler(request, activeProxyIP) {
                 }
             }
         } catch (e) {
-            console.error('XHTTP Stream Error:', e);
-            writer.close().catch(() => {});
+            try { await writer.close(); } catch (err) {}
         }
     })();
 
@@ -577,6 +586,7 @@ async function vlessOverXhttpStreamHandler(request, activeProxyIP) {
         },
     });
 }
+
 
 /* ---------- HANDLER gRPC (+ RETRY + DNS) ---------- */
 
