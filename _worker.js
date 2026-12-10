@@ -220,7 +220,8 @@ async function getAllConfigVless(hostName) {
             let isp = `${country} Server`;
 
             try {
-                const response = await fetch(`https://ipwho.is{proxy}`);
+               const apiUrl = 'https://' + 'ipwho.is/' + proxy;
+const response = await fetch(apiUrl);
 
                 if (response.ok) {
                     const data = await response.json();
@@ -434,7 +435,8 @@ function createDnsStreamHandler(vlessResponseHeader, onDnsResponse) {
 
     transformStream.readable.pipeTo(new WritableStream({
         async write(dnsQuery) {
-            const resp = await fetch('https://1.1.1', {
+            const dnsUrl = 'https://' + '1.1.1.1' + '/dns-query';
+const resp = await fetch(dnsUrl, {
 
                 method: 'POST',
                 headers: { 'content-type': 'application/dns-message' },
@@ -1129,7 +1131,8 @@ async function handleUDPOutBound(webSocket, vlessResponseHeader, log) {
 	});
 	transformStream.readable.pipeTo(new WritableStream({
 		async write(chunk) {
-			const resp = await fetch('https://1.1.1', {
+			const dnsUrl = 'https://' + '1.1.1.1' + '/dns-query';
+const resp = await fetch(dnsUrl, {
 
 				method: 'POST',
 				headers: {
