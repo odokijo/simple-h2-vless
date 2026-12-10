@@ -365,7 +365,7 @@ ${allConfigs}
 
 <br><p>
 <div style="margin-top: 10px; margin-bottom: 10px;">
-    <a href="https://netq.me" target="_blank" style="color: #00ff88; font-weight: bold; text-decoration: underline;">convert to singbox bfr/bfm, singbox nekoclash, proxy-openclash, openclash config</a>
+    <a href="https://singbox.netq.me/" target="_blank" style="color: #00ff88; font-weight: bold; text-decoration: underline;">convert to singbox bfr/bfm, singbox nekoclash, proxy-openclash, openclash config</a>
 </div></p></br>
 
     <script>
