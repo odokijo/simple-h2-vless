@@ -167,12 +167,12 @@ function convertVlessToClashYaml(vlessUrl) {
         networkOpts = `    network: grpc
     grpc-opts:
       grpc-service-name: ${serviceName}`;
-        } else if (type === 'xhttp') {
-        networkOpts = `    network: xhttp
-    xhttp-opts:
-      path: ${path}
-      host: ${host}
-      mode: packet-up`;
+           } else if (type === 'xhttp') {
+    networkOpts = `    network: xhttp
+xhttp-opts:
+  path: ${path}
+  host: ${host}
+  mode: auto`;
     } else {
         networkOpts = `    network: ws
     ws-opts:
@@ -233,7 +233,7 @@ async function getAllConfigVless(hostName) {
             } catch (e) {}
 
             const pathFixed = encodeURIComponent(path);
-                        const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=packet-up#${isp} (${countryCode}) [XHTTP]`;
+                        const vlessXhttp = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=xhttp&host=${hostName}&path=${pathFixed}&mode=auto#${isp} (${countryCode}) [XHTTP]`;
             const vlessGrpc = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=grpc&serviceName=${path.replace('/', '')}&mode=gun#${isp} (${countryCode}) [gRPC]`;
             const vlessTls = `vless://legend@${hostName}:443?encryption=none&security=tls&sni=${hostName}&fp=randomized&type=ws&host=${hostName}&path=${pathFixed}#${isp} (${countryCode})`;
             const vlessNtls = `vless://legend@${hostName}:80?path=${pathFixed}&security=none&encryption=none&host=${hostName}&fp=randomized&type=ws&sni=${hostName}#${isp} (${countryCode})`;
@@ -459,62 +459,98 @@ function createDnsStreamHandler(vlessResponseHeader, onDnsResponse) {
     return transformStream.writable.getWriter();
 }
 
-/* ---------- HANDLER XHTTP (MODE PACKET-UP + RETRY + DNS) ---------- */
+/* ---------- HANDLER XHTTP (STREAM-UP / AUTO MODE) ---------- */
 
-const xhttpSessions = new Map();
-
-function getOrCreateXhttpSession(sessionId, activeProxyIP) {
-    if (xhttpSessions.has(sessionId)) {
-        return xhttpSessions.get(sessionId);
-    }
-
+async function vlessOverXhttpStreamHandler(request, activeProxyIP) {
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
+    const reader = request.body.getReader();
 
-    const session = {
-        id: sessionId,
-        activeProxyIP,
-        readable,
-        writer,
-        pendingPackets: new Map(),
-        nextSeq: 0,
-        initialized: false,
-        tcpWriter: null,
-        dnsWriter: null,
-        headerSent: false,
-        closed: false,
-        cleanupTimer: null,
-    };
+    (async () => {
+        let tcpWriter = null;
+        let dnsWriter = null;
+        let isInitialized = false;
 
-    const resetTimeout = () => {
-        if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
-        session.cleanupTimer = setTimeout(() => {
-            closeXhttpSession(sessionId);
-        }, 60000);
-    };
+        try {
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                if (!value || value.byteLength === 0) continue;
 
-    session.resetTimeout = resetTimeout;
-    resetTimeout();
-    xhttpSessions.set(sessionId, session);
-    return session;
-}
+                if (!isInitialized) {
+                    isInitialized = true;
+                    const {
+                        hasError,
+                        message,
+                        portRemote = 443,
+                        addressRemote = '',
+                        rawDataIndex,
+                        vlessVersion = new Uint8Array(),
+                        isUDP,
+                    } = processVlessHeader(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
 
-function closeXhttpSession(sessionId) {
-    const session = xhttpSessions.get(sessionId);
-    if (!session || session.closed) return;
-    session.closed = true;
-    if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
-    session.writer.close().catch(() => {});
-    if (session.tcpWriter) session.tcpWriter.close().catch(() => {});
-    if (session.dnsWriter) session.dnsWriter.close().catch(() => {});
-    xhttpSessions.delete(sessionId);
-}
+                    if (hasError) throw new Error(message);
 
-async function vlessXhttpDownloadHandler(sessionId, activeProxyIP) {
-    const session = getOrCreateXhttpSession(sessionId, activeProxyIP);
-    session.resetTimeout();
+                    const vlessResponseHeader = new Uint8Array([vlessVersion[0], 0]);
+                    const rawClientData = value.slice(rawDataIndex);
 
-    return new Response(session.readable, {
+                    if (isUDP) {
+                        if (portRemote !== 53) throw new Error('UDP only supported for DNS port 53');
+                        dnsWriter = createDnsStreamHandler(vlessResponseHeader, async (packet) => {
+                            await writer.write(packet);
+                        });
+                        await dnsWriter.write(rawClientData);
+                    } else {
+                        let sentHeader = false;
+                        const startTcp = async (targetHost) => {
+                            let gotData = false;
+                            const sock = connect({ hostname: targetHost, port: portRemote });
+                            tcpWriter = sock.writable.getWriter();
+                            await tcpWriter.write(rawClientData);
+
+                            const sockReader = sock.readable.getReader();
+                            while (true) {
+                                const { value: resVal, done: resDone } = await sockReader.read();
+                                if (resDone) break;
+                                gotData = true;
+                                const dataToSend = sentHeader
+                                    ? resVal
+                                    : new Uint8Array([...vlessResponseHeader, ...resVal]);
+                                sentHeader = true;
+                                await writer.write(dataToSend);
+                            }
+                            return gotData;
+                        };
+
+                        (async () => {
+                            let ok = false;
+                            try {
+                                ok = await startTcp(addressRemote);
+                            } catch (e) {}
+
+                            if (!ok && activeProxyIP) {
+                                try {
+                                    await startTcp(activeProxyIP);
+                                } catch (e) {}
+                            }
+                            writer.close().catch(() => {});
+                        })();
+                    }
+                } else {
+                    if (dnsWriter) {
+                        await dnsWriter.write(value);
+                    } else if (tcpWriter) {
+                        await tcpWriter.write(value);
+                    }
+                }
+            }
+        } catch (e) {
+            console.error('XHTTP Stream Error:', e);
+            writer.close().catch(() => {});
+        }
+    })();
+
+    return new Response(readable, {
         status: 200,
         headers: {
             'Content-Type': 'application/octet-stream',
