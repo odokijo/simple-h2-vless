@@ -478,9 +478,13 @@ function createDnsStreamHandler(vlessResponseHeader, onDnsResponse) {
     return transformStream.writable.getWriter();
 }
 
-/* ---------- HANDLER XHTTP (FIXED STREAM-ONE / STREAM-UP) ---------- */
+/* ---------- HANDLER XHTTP (ANTI-DEADLOCK STREAM-ONE) ---------- */
 
 async function vlessOverXhttpStreamHandler(request, activeProxyIP) {
+    if (!request.body) {
+        return new Response('Bad Request', { status: 400 });
+    }
+
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
     const reader = request.body.getReader();
@@ -515,14 +519,18 @@ async function vlessOverXhttpStreamHandler(request, activeProxyIP) {
                     const vlessResponseHeader = new Uint8Array([vlessVersion.at(0), 0]);
                     const rawClientData = value.slice(rawDataIndex);
 
+                    // LANGSUNG kirim header respons VLESS (2 byte:) agar Cloudflare segera mengirim HTTP 200 OK ke klien!
+                    await writer.write(vlessResponseHeader);
+
                     if (isUDP) {
                         if (portRemote !== 53) throw new Error('UDP only supported for DNS port 53');
-                        dnsWriter = createDnsStreamHandler(vlessResponseHeader, async (packet) => {
+                        dnsWriter = createDnsStreamHandlerNoHeader(async (packet) => {
                             await writer.write(packet);
                         });
-                        await dnsWriter.write(rawClientData);
+                        if (rawClientData.byteLength > 0) {
+                            await dnsWriter.write(rawClientData);
+                        }
                     } else {
-                        let sentHeader = false;
                         const connectTarget = async (targetHost) => {
                             let gotData = false;
                             tcpSocket = connect({ hostname: targetHost, port: portRemote });
@@ -536,20 +544,11 @@ async function vlessOverXhttpStreamHandler(request, activeProxyIP) {
                                 const { value: resVal, done: resDone } = await sockReader.read();
                                 if (resDone) break;
                                 gotData = true;
-                                if (!sentHeader) {
-                                    const combined = new Uint8Array(vlessResponseHeader.length + resVal.length);
-                                    combined.set(vlessResponseHeader, 0);
-                                    combined.set(resVal, vlessResponseHeader.length);
-                                    await writer.write(combined);
-                                    sentHeader = true;
-                                } else {
-                                    await writer.write(resVal);
-                                }
+                                await writer.write(resVal);
                             }
                             return gotData;
                         };
 
-                        // Jalankan pembacaan TCP di background agar loop reader.read() upload tidak terblokir
                         (async () => {
                             let ok = false;
                             try {
@@ -586,6 +585,40 @@ async function vlessOverXhttpStreamHandler(request, activeProxyIP) {
         },
     });
 }
+
+function createDnsStreamHandlerNoHeader(onDnsResponse) {
+    const transformStream = new TransformStream({
+        transform(chunk, controller) {
+            for (let index = 0; index < chunk.byteLength;) {
+                if (index + 2 > chunk.byteLength) break;
+                const udpPacketLength = new DataView(chunk.buffer, chunk.byteOffset + index, 2).getUint16(0);
+                if (index + 2 + udpPacketLength > chunk.byteLength) break;
+                const udpData = chunk.slice(index + 2, index + 2 + udpPacketLength);
+                index += 2 + udpPacketLength;
+                controller.enqueue(udpData);
+            }
+        }
+    });
+
+    transformStream.readable.pipeTo(new WritableStream({
+        async write(dnsQuery) {
+            const dnsUrl = 'https://' + '1.1.1.1' + '/dns-query';
+            const resp = await fetch(dnsUrl, {
+                method: 'POST',
+                headers: { 'content-type': 'application/dns-message' },
+                body: dnsQuery,
+            });
+            const dnsResult = await resp.arrayBuffer();
+            const udpSize = dnsResult.byteLength;
+            const sizeBuf = new Uint8Array([(udpSize >> 8) & 0xff, udpSize & 0xff]);
+            const resultBytes = new Uint8Array(dnsResult);
+            await onDnsResponse(new Uint8Array([...sizeBuf, ...resultBytes]));
+        }
+    })).catch(() => {});
+
+    return transformStream.writable.getWriter();
+}
+
 
 
 /* ---------- HANDLER gRPC (+ RETRY + DNS) ---------- */
