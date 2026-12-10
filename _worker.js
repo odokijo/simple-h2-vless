@@ -78,13 +78,10 @@ export default {
             }
             const matchedProxy = matchedEntry ? matchedEntry.proxy : null;
 
-            // 2. Tangani Koneksi VLESS (WS, XHTTP packet-up, gRPC)
+                        // 2. Tangani Koneksi VLESS (WS, XHTTP stream-up/auto, gRPC)
             const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
 
             if (matchedEntry) {
-                const subPath = url.pathname.slice(matchedEntry.path.length); // contoh: /<sessionId> atau /<sessionId>/<seq>
-                const segments = subPath.split('/').filter(Boolean);
-
                 // A. Mode WebSocket
                 if (upgradeHeader.toLowerCase() === 'websocket') {
                     return await vlessOverWSHandler(request, matchedProxy);
@@ -95,17 +92,12 @@ export default {
                     return await vlessOverGRPCHandler(request, matchedProxy);
                 }
 
-                // C. Mode XHTTP packet-up (GET /path/sessionId untuk download, POST /path/sessionId/seq untuk upload)
-                if (segments.length >= 1 && segments[0] !== 'Tun') {
-                    if (request.method === 'GET') {
-                        return await vlessXhttpDownloadHandler(segments[0], matchedProxy);
-                    }
-                    if (request.method === 'POST') {
-                        const seq = segments.length >= 2 ? parseInt(segments[1], 10) : 0;
-                        return await vlessXhttpUploadHandler(request, segments[0], seq, matchedProxy);
-                    }
+                // C. Mode XHTTP (auto / stream-up / stream-one)
+                if (request.method === 'POST' && !userAgent.includes('mozilla')) {
+                    return await vlessOverXhttpStreamHandler(request, matchedProxy);
                 }
             }
+
 
             // 3. Tangani Payload Ping / Keep-Alive
             if (matchedProxy && !userAgent.includes('mozilla')) {
