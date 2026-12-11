@@ -90,3 +90,11 @@ yang work hanya=
 >
 > xhttp tidak work
 > httpupgrade tidak work, terus kita alihkan ke jaringan ws ed=2560
+
+====================================
+
+untuk kentang clash apk, 
+config ambil yang=
+ws tls atau ws non tls
+
+====================================
